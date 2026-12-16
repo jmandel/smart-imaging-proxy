@@ -41,15 +41,15 @@ async function task(fn: () => Promise<void>) {
 const clients = {
   patient: {
     name: "Public app",
-    hint: "For browser or mobile apps. Use the authorization code flow with PKCE S256 and no client secret.",
+    hint: "Browser and mobile apps use authorization code with PKCE (S256) and no client secret.",
   },
   confidential: {
     name: "Confidential app",
-    hint: "For apps with a server. Use authorization code with PKCE S256 and sign a private_key_jwt assertion when exchanging the code.",
+    hint: "Use authorization code with PKCE (S256). Your server authenticates with private_key_jwt at the token endpoint.",
   },
   backend: {
     name: "Backend service",
-    hint: "For access without a user. Request client_credentials with a signed private_key_jwt assertion.",
+    hint: "Use client_credentials with private_key_jwt for access without a user.",
   },
 };
 type Method = keyof typeof clients;
@@ -341,7 +341,8 @@ function Client({ data: initial }: { data: any }) {
                   </label>
                   {!backend && (
                     <label>
-                      Redirect URL (HTTPS or loopback)
+                      Redirect URL{" "}
+                      <span className="field-format">HTTPS or loopback</span>
                       <input
                         required
                         type="url"
@@ -352,7 +353,10 @@ function Client({ data: initial }: { data: any }) {
                   )}
                   {signed && (
                     <label>
-                      Public JWKS with key IDs (ES256, ES384 or RS384)
+                      Public JWKS with key IDs{" "}
+                      <span className="field-format">
+                        ES256, ES384 or RS384
+                      </span>
                       <textarea
                         required
                         name="keys"
@@ -370,14 +374,13 @@ function Client({ data: initial }: { data: any }) {
               </>
             )}
             {error && <p role="alert">{error}</p>}
-            <p className="hint">
-              Request{" "}
+            <p className="hint registration-scopes">
+              Scopes to request
               <code>
                 {backend
                   ? "system/ImagingStudy.rs"
                   : "launch/patient patient/ImagingStudy.rs"}
               </code>
-              .
             </p>
           </section>
         </div>

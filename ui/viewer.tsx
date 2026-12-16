@@ -343,6 +343,7 @@ function Connection() {
     error,
   } = useViewer();
   const { profileName, profileId, saveStatus } = useViewer();
+  const authorizing = useViewer((s) => s.authorizing);
   const [configuring, configure] = useState(false);
   const [picking, pick] = useState(startWithPicker);
   const [editing, edit] = useState<(() => void) | null>(null);
@@ -438,6 +439,7 @@ function Connection() {
       ) : (
         <form
           id="form"
+          aria-busy={!!authorizing}
           onSubmit={(e) => {
             e.preventDefault();
             if (!dynamic && (builtIn || client.trim())) task(connect);
@@ -511,8 +513,8 @@ function Connection() {
             {backend
               ? "Use client credentials with a signed token request. No sign-in is needed."
               : signed
-                ? "Use the authorization code flow with PKCE. The app signs the token request with its private key."
-                : "Use the authorization code flow with PKCE. No signing key is needed."}
+                ? "Use authorization code with PKCE. The client signs the token request with its private key."
+                : "Use authorization code with PKCE. No signing key required."}
           </p>
           {backend &&
             (iss === demo ? (
@@ -522,12 +524,8 @@ function Connection() {
                   value={patient}
                   onChange={(e) => set({ patient: e.target.value })}
                 >
-                  <option value="sam-example">
-                    Sam · CT, MRI and chest X-rays
-                  </option>
-                  <option value="art-example">
-                    Art · Geometric test patterns
-                  </option>
+                  <option value="sam-example">Sam · CT, MRI, X-ray</option>
+                  <option value="art-example">Art · Test patterns</option>
                 </select>
               </label>
             ) : builtIn ? (
@@ -602,9 +600,7 @@ function Connection() {
                 disabled={busy}
                 spellCheck={false}
                 placeholder={
-                  builtIn
-                    ? "Use the sandbox’s dynamic registration"
-                    : "Assigned by the authorization server"
+                  builtIn ? "Auto-register if blank" : "Enter your client ID"
                 }
                 value={client}
                 onChange={(e) => set({ client: e.target.value, debugLink: "" })}
@@ -628,10 +624,7 @@ function Connection() {
             open={configuring}
             onToggle={(e) => configure(e.currentTarget.open)}
           >
-            <summary>
-              Registration details{!backend && " · redirect URI"}
-              {signed && " · public key"} · scopes
-            </summary>
+            <summary>Registration details</summary>
             {configuring && <Setup />}
           </details>
 
@@ -657,11 +650,9 @@ function Connection() {
               id="connect"
               disabled={busy || (!builtIn && !client.trim())}
             >
-              {busy
-                ? "Working…"
-                : !builtIn || client.trim()
-                  ? "Connect"
-                  : "Register dynamically and connect"}
+              {authorizing === "register" || (builtIn && !client.trim())
+                ? "Register dynamically and connect"
+                : "Connect"}
             </button>
           )}
           {debugLink && (
@@ -1413,7 +1404,9 @@ function Viewer() {
   const count = useViewer((s) => s.calls.length);
   const base = useViewer((s) => s.iss);
   const isConnected = useViewer((s) => s.connected);
-  const idle = useViewer((s) => !s.steps.length && !s.error && !s.busy);
+  const idle = useViewer(
+    (s) => !!s.authorizing || (!s.steps.length && !s.error && !s.busy),
+  );
   return (
     <>
       <Header />
@@ -1442,7 +1435,7 @@ function Viewer() {
           <Images />
         </div>
         {isConnected && <SandboxChecks key={base} />}
-        <Calls />
+        {!idle && <Calls />}
       </main>
       <Footer />
     </>

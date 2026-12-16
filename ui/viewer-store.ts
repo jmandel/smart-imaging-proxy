@@ -158,6 +158,7 @@ const initial = {
   patient: query.get("patient") || (preset(iss) ? "sam-example" : ""),
   override: "",
   busy: false,
+  authorizing: "",
   connected: false,
   steps: [] as { detail: string; active: boolean }[],
   status: "Choose Connect to try a sample study.",
@@ -212,10 +213,12 @@ export async function task(fn: Action) {
     set({
       status: labels[Math.max(0, get().steps.length - 1)] + " stopped",
       error,
+      authorizing: "",
       retry: token ? fn : null,
     });
   } finally {
-    set({ busy: false });
+    // location.assign returns before the browser leaves this page.
+    if (!get().authorizing) set({ busy: false });
   }
 }
 function url(value: string) {
@@ -583,6 +586,8 @@ export function switchServer() {
   set(initial);
 }
 export async function connect() {
+  if (!get().backend)
+    set({ authorizing: get().client.trim() ? "connect" : "register" });
   if (!get().client.trim() && !preset(get().iss))
     fail("Enter your client ID or choose dynamic registration.");
   const config = await discover();
@@ -1211,5 +1216,8 @@ if (query.has("code") || query.has("error")) {
   void task(resume);
 } else restoreAttempt();
 window.addEventListener("pageshow", (e) => {
-  if (e.persisted && history.state?.pending) restoreAttempt();
+  if (e.persisted && history.state?.pending) {
+    set({ busy: false, authorizing: "" });
+    restoreAttempt();
+  }
 });

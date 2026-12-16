@@ -25,8 +25,40 @@ export async function checkConnections(page: Page, origin: string) {
   assert.equal((await page.$$(".call")).length, 1);
   for (const back of [true, false]) {
     await load();
+    await page.evaluate(() => {
+      const layout = () => {
+        const button = document.querySelector<HTMLButtonElement>("#connect")!;
+        return JSON.stringify([
+          button.textContent,
+          button.offsetWidth,
+          button.offsetTop,
+          document.querySelector("#connection")?.clientWidth,
+          !!document.querySelector(".preview"),
+          !!document.querySelector(".workflow-checks"),
+        ]);
+      };
+      const before = layout();
+      sessionStorage.removeItem("steady-connect");
+      window.addEventListener(
+        "pagehide",
+        () => {
+          sessionStorage.setItem(
+            "steady-connect",
+            String(
+              before === layout() &&
+                !!document.querySelector("#connect:disabled"),
+            ),
+          );
+        },
+        { once: true },
+      );
+    });
     await page.click("#connect");
     await page.waitForSelector("[name=cancel]");
+    assert.equal(
+      await page.evaluate(() => sessionStorage.getItem("steady-connect")),
+      "true",
+    );
     if (back) await page.goBack();
     else await page.click("[name=cancel]");
     await report(/No authorization code/);

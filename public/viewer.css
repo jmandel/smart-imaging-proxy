@@ -709,3 +709,33 @@
     gap: 0.65rem;
   }
 }
+
+.viewer #form[aria-busy="true"] button:disabled {
+  opacity: 1;
+}
+.viewer #connect {
+  text-wrap: balance;
+  position: relative;
+}
+.viewer #form[aria-busy="true"] #connect {
+  cursor: progress;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .viewer #form[aria-busy="true"] #connect::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0;
+    height: 3px;
+    background: var(--bg);
+    transform-origin: left;
+    animation: connecting 1.2s ease-in-out 300ms infinite alternate both;
+  }
+  @keyframes connecting {
+    from {
+      transform: scaleX(0);
+    }
+    to {
+      transform: scaleX(1);
+    }
+  }
+}

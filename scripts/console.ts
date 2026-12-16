@@ -33,6 +33,22 @@ export async function checkConsole(browser: Browser, origin: string) {
   }
   await page.goto(origin + "/s/demo");
   await page.waitForSelector("input[name=redirect]");
+  for (const width of [1280, 960, 821, 480, 320, 360]) {
+    await page.setViewport({ width, height: 850 });
+    assert.ok(
+      await page.$$eval(".switch button", (buttons) =>
+        buttons.every((button) => {
+          const range = document.createRange();
+          range.selectNodeContents(button);
+          return (
+            range.getClientRects().length === 1 &&
+            button.scrollWidth <= button.clientWidth
+          );
+        }),
+      ),
+      "Registration labels should fit on one line at " + width,
+    );
+  }
   await page.click(".dynreg summary");
   for (const index of [3, 2, 1]) {
     await page.click(".switch button:nth-child(" + index + ")");
