@@ -1057,7 +1057,7 @@ export function fileChecks() {
   return [...evidence.values()].flatMap((x) => (x.metrics ? [x.metrics] : []));
 }
 export async function runChecks() {
-  if (get().busy) return;
+  if (get().busy || get().planned) return;
   const plan = planChecks(targets(), evidence);
   set({ busy: true, planned: plan.length, spot: [], checking: "Planning" });
   try {

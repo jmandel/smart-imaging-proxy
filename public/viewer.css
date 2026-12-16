@@ -791,9 +791,6 @@
   margin: 0 0 0.25rem;
   letter-spacing: -0.035em;
 }
-.server-report .report-head .primary {
-  padding: 0.7rem 1rem;
-}
 .report-meta,
 .report-export p,
 .report-info {
@@ -1052,9 +1049,6 @@
   }
   .server-report .report-counts button {
     padding: 0.35rem 0.48rem;
-  }
-  .server-report .report-head .primary {
-    width: 100%;
   }
 }
 @media print {

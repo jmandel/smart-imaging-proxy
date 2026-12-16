@@ -292,7 +292,7 @@ export function connectionReport(): Snapshot {
             : (p.skip ??
               (s.checking === p.title
                 ? "Checking…"
-                : "Run checks to sample this operation.")));
+                : "Waiting to sample this operation.")));
     const unverified =
       f?.inconclusive ||
       p.prior?.inconclusive ||

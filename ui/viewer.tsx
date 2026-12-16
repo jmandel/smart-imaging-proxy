@@ -1153,21 +1153,32 @@ function Images() {
   );
 }
 function SandboxChecks() {
-  const [opened, toggle] = useState(false);
+  const [opened, toggle] = useState<boolean>();
+  const planned = useViewer((s) => s.planned);
   return (
-    <details className="workflow-checks" onToggle={() => toggle(true)}>
-      <summary>Generate server conformance report</summary>
-      {opened && <SandboxReport />}
+    <details
+      className="workflow-checks"
+      onToggle={(e) => toggle(e.currentTarget.open)}
+    >
+      <summary>
+        {planned
+          ? "Server conformance report"
+          : "Generate server conformance report"}
+      </summary>
+      {opened !== undefined && <SandboxReport open={opened} />}
     </details>
   );
 }
-function SandboxReport() {
+function SandboxReport({ open }: { open: boolean }) {
   const { spot, planned, checking, busy, studies, connected, calls } =
     useViewer();
   const ready =
     connected &&
     studies.some((t) => t.resource.status !== "entered-in-error") &&
     !planned;
+  useEffect(() => {
+    if (open && ready && !busy) void runChecks();
+  }, [open, ready, busy]);
   const sent = spot.filter((r) => r.source === "Requested").length;
   const reused = spot.filter((r) => r.source === "Reused").length;
   const stopped =
@@ -1180,8 +1191,6 @@ function SandboxReport() {
   return (
     <ServerReport
       data={data}
-      busy={busy}
-      run={ready ? runChecks : undefined}
       progress={
         checking
           ? {
@@ -1189,7 +1198,15 @@ function SandboxReport() {
               total: planned,
               value: spot.length,
             }
-          : undefined
+          : ready
+            ? {
+                text: busy
+                  ? "Waiting for the current request…"
+                  : "Preparing checks…",
+                value: 0,
+                total: 1,
+              }
+            : undefined
       }
       summary={
         planned

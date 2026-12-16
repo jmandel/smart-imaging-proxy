@@ -124,8 +124,6 @@ function Table({
 }
 type Props = {
   data: Snapshot;
-  run?: () => void;
-  busy?: boolean;
   progress?: { text: string; value: number; total: number };
   summary?: string;
   standalone?: boolean;
@@ -133,8 +131,6 @@ type Props = {
 };
 export function ServerReport({
   data,
-  run,
-  busy,
   progress,
   summary,
   standalone = false,
@@ -169,16 +165,6 @@ export function ServerReport({
             </time>
           </div>
         </div>
-        {run && (
-          <button
-            type="button"
-            className="primary"
-            disabled={busy}
-            onClick={run}
-          >
-            Run conformance checks
-          </button>
-        )}
       </div>
       {progress ? (
         <div role="status" className="report-progress">
@@ -191,12 +177,10 @@ export function ServerReport({
         </div>
       ) : (
         <p className="report-info">
-          {run
-            ? "The table shows what this connection already verified. Run the remaining checks to sample FHIR and DICOMweb (up to 128 MiB per response)."
-            : standalone
-              ? "Shared snapshot · These results come from the sender. No checks have been rerun."
-              : summary ||
-                "Partial coverage. Only the steps reached in this connection can be evaluated."}
+          {standalone
+            ? "Shared snapshot · These results come from the sender. No checks have been rerun."
+            : summary ||
+              "Partial coverage. Only the steps reached in this connection can be evaluated."}
         </p>
       )}
       {!progress && (

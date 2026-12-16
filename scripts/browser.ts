@@ -101,20 +101,18 @@ async function checkReport(page: Page, total: number) {
   assert.equal(await page.$(panel + "[open]"), null);
   const before = await page.$$(".call");
   await page.click(panel + " summary");
-  await page.waitForSelector(".server-report .primary:enabled");
-  assert.equal((await page.$$(".call")).length, before.length);
-  const count = await page.$$eval(
-    ".report-section tbody tr",
-    (rs) => rs.length,
-  );
-  assert.ok(count >= 24);
-  assert.ok(await page.$('tr[data-result="Ready"]'));
-  await page.click(".server-report .primary");
   await page.waitForFunction(() =>
     document
       .querySelector(".report-info")
       ?.textContent?.includes("Checks complete"),
   );
+  assert.equal(await page.$(".server-report .primary"), null);
+  const after = (await page.$$(".call")).length;
+  assert.ok(after > before.length);
+  await page.click(panel + " summary");
+  await page.click(panel + " summary");
+  await page.waitForSelector(".report-info", { visible: true });
+  assert.equal((await page.$$(".call")).length, after);
   const report = await page.$eval(
     ".server-report",
     (e) => (e as HTMLElement).innerText,
