@@ -1,3 +1,4 @@
+import { explanation } from "../src/conformance";
 import { checkLink } from "../src/check-link";
 import { areas, outcomes, type Row } from "./payload-checks";
 export type Snapshot = {
@@ -92,7 +93,7 @@ export async function loadReport(hash: string): Promise<Snapshot> {
   });
   return { server, at, mode, rows };
 }
-export function saveHTML(s: Snapshot) {
+export function saveHTML(s: Snapshot, explain = false) {
   const doc = document.implementation.createHTMLDocument(
     "SMART Imaging · Server conformance report",
   );
@@ -101,7 +102,7 @@ export function saveHTML(s: Snapshot) {
   doc.head.prepend(charset);
   const style = doc.createElement("style");
   style.textContent =
-    "body{max-width:1100px;margin:4vw auto;padding:1rem;font:16px/1.5 system-ui;color:#192021;background:#faf9f5}table{width:100%;border-collapse:collapse}th,td{border-top:1px solid #bbb;padding:.6rem;text-align:left;vertical-align:top}th{color:#174395}tr{break-inside:avoid}h2{break-after:avoid}";
+    "body{max-width:1100px;margin:4vw auto;padding:1rem;font:16px/1.5 system-ui;color:#192021;background:#faf9f5}table{width:100%;border-collapse:collapse}th,td{border-top:1px solid #bbb;padding:.6rem;text-align:left;vertical-align:top}th{color:#174395}tr{break-inside:avoid}h2{break-after:avoid}#explain:not(:checked)~table aside{display:none}aside{margin-top:.7em;padding:.7em;background:#eee;font-size:.9em}aside a{display:block;margin-top:.35em}";
   doc.head.append(style);
   function add(tag: string, content: string) {
     const e = doc.createElement(tag);
@@ -114,6 +115,14 @@ export function saveHTML(s: Snapshot) {
     "p",
     "Saved client observations and spot checks. Coverage is limited to this connection.",
   );
+  const toggle = doc.createElement("input");
+  toggle.type = "checkbox";
+  toggle.id = "explain";
+  toggle.defaultChecked = explain;
+  const label = doc.createElement("label");
+  label.htmlFor = toggle.id;
+  label.textContent = "Show explanations";
+  doc.body.append(toggle, label);
   for (const area of areas) {
     add("h2", area);
     const table = doc.createElement("table");
@@ -135,6 +144,19 @@ export function saveHTML(s: Snapshot) {
       info.rel = "noopener noreferrer";
       info.textContent = "About this check ↗";
       tr.cells[0].append(doc.createElement("br"), info);
+      const guide = explanation(r.title);
+      if (!guide) continue;
+      const note = doc.createElement("aside");
+      note.textContent = guide.description;
+      for (const [name, url] of guide.sources) {
+        const link = doc.createElement("a");
+        link.href = url;
+        link.textContent = name + "\u00a0↗";
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        note.append(link);
+      }
+      tr.cells[4].append(note);
     }
   }
   const a = document.createElement("a");

@@ -1,9 +1,17 @@
-import { CheckInfo } from "./check-info";
+import { CheckInfo, Explanation, ExplanationToggle } from "./check-info";
 import { useState, useEffect } from "react";
 import { areas, outcomes, type Row } from "./payload-checks";
 import { plainText, saveHTML, shareURL, type Snapshot } from "./report-data";
 const icons = ["✓", "!", "?", "–", "○", "–", "?", "×", "–"];
-function Tools({ data, standalone }: { data: Snapshot; standalone: boolean }) {
+function Tools({
+  data,
+  standalone,
+  explain,
+}: {
+  explain: boolean;
+  data: Snapshot;
+  standalone: boolean;
+}) {
   const [url, link] = useState("");
   const [notice, say] = useState("");
   const [fallback, select] = useState("");
@@ -39,7 +47,7 @@ function Tools({ data, standalone }: { data: Snapshot; standalone: boolean }) {
       <button onClick={() => copy(plainText(data), "Report copied")}>
         Copy report
       </button>
-      <button onClick={() => saveHTML(data)}>Save HTML</button>
+      <button onClick={() => saveHTML(data, explain)}>Save HTML</button>
       <button
         disabled={!url}
         onClick={() =>
@@ -71,10 +79,12 @@ function Tools({ data, standalone }: { data: Snapshot; standalone: boolean }) {
 function Table({
   area,
   rows,
+  explain,
   inspect,
 }: {
   area: string;
   rows: Row[];
+  explain: boolean;
   inspect?: (id: string) => void;
 }) {
   return (
@@ -123,7 +133,10 @@ function Table({
                   </button>
                 )}
               </td>
-              <td>{r.detail}</td>
+              <td>
+                {r.detail}
+                {explain && <Explanation title={r.title} />}
+              </td>
             </tr>
           ))}
         </tbody>
@@ -145,6 +158,7 @@ export function ServerReport({
   standalone = false,
   inspect,
 }: Props) {
+  const [explain, setExplain] = useState(false);
   const [query, search] = useState(""),
     [area, choose] = useState("All areas"),
     [result, filter] = useState("All"),
@@ -196,7 +210,7 @@ export function ServerReport({
       )}
       {!progress && (
         <div className="report-export">
-          <Tools data={data} standalone={standalone} />
+          <Tools explain={explain} data={data} standalone={standalone} />
           <p>
             Exports include all results and the server hostname. Anyone with a
             share link can read the snapshot.
@@ -256,6 +270,7 @@ export function ServerReport({
             </option>
           ))}
         </select>
+        <ExplanationToggle enabled={explain} onChange={setExplain} />
         {visible.length !== data.rows.length && (
           <button
             onClick={() => {
@@ -273,7 +288,13 @@ export function ServerReport({
       {areas.map((a) => {
         const rows = visible.filter((r) => r.area === a);
         return rows.length ? (
-          <Table key={a} area={a} rows={rows} inspect={inspect} />
+          <Table
+            explain={explain}
+            key={a}
+            area={a}
+            rows={rows}
+            inspect={inspect}
+          />
         ) : null;
       })}
     </div>

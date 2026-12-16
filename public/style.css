@@ -953,3 +953,42 @@ main details:not(.trace, .call) > summary {
 .guide-columns article small a:hover {
   text-decoration: underline;
 }
+.check-report label.explain-toggle:has(> input) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  cursor: pointer;
+  font-size: 0.9rem;
+  font-weight: 600;
+  margin: 0;
+  padding: 0.4rem 0.2rem;
+}
+.check-report .explain-toggle input[type="checkbox"] {
+  flex: none;
+  margin: 0;
+  height: 1rem;
+  width: 1rem;
+  min-height: 0;
+  padding: 0;
+}
+.check-explanation {
+  border-inline-start: 2px solid var(--accent);
+  margin-top: 0.6rem;
+  padding: 0.6rem 0.8rem;
+  background: var(--tint);
+  color: var(--text);
+  font-size: 0.88rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.check-explanation strong {
+  display: block;
+  margin-bottom: 0.2rem;
+}
+.check-explanation div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.9rem;
+  margin-top: 0.45rem;
+  font-size: 0.83rem;
+}

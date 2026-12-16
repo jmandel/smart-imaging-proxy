@@ -1,4 +1,4 @@
-import { conformancePage } from "./conformance";
+import { conformancePage } from "./conformance-page";
 import { timingSafeEqual, createHash } from "node:crypto";
 import { checkDiscovery } from "./check-discovery";
 import { brandIcon } from "./brand";

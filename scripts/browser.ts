@@ -97,6 +97,11 @@ async function checkPatientChoice(page: Page, origin: string) {
 }
 
 async function verifyCheckLinks(page: Page, selector: string) {
+  const toggle = ".check-report .explain-toggle input";
+  assert.equal(await page.$(".check-explanation"), null);
+  await page.click(toggle);
+  await page.waitForSelector(".check-explanation");
+  assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
   const missing = await page.evaluate(async (selector) => {
     const html = await (await fetch("/conformance")).text();
     const guide = new DOMParser().parseFromString(html, "text/html");
@@ -106,7 +111,14 @@ async function verifyCheckLinks(page: Page, selector: string) {
       .filter((row) => {
         const a = row.querySelector<HTMLAnchorElement>("a.check-info");
         const section = a && guide.getElementById(a.hash.slice(1));
+        const note = row
+          .closest("tr, dl > div")
+          ?.querySelector(".check-explanation");
         return (
+          !note?.textContent?.includes(
+            section?.querySelector("p")?.textContent || "missing",
+          ) ||
+          !note?.querySelector('a[href^="https://"]') ||
           !a ||
           a.target !== "_blank" ||
           a.pathname !== "/conformance" ||
@@ -117,6 +129,8 @@ async function verifyCheckLinks(page: Page, selector: string) {
       .map((row) => row.textContent);
   }, selector);
   assert.deepEqual(missing, []);
+  await page.click(toggle);
+  await page.waitForSelector(".check-explanation", { hidden: true });
 }
 async function checkReport(page: Page, total: number) {
   const panel = ".workflow-checks";
