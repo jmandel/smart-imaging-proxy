@@ -4,8 +4,25 @@ import type { Finding } from "../src/checks";
 
 type Item = { uid: string; sopClass?: { code?: string } };
 type Group = { uid: string; instance?: Item[] };
-type Outcome = Pick<Finding, "detail" | "review"> & { image?: boolean };
+type Outcome = Pick<Finding, "detail" | "review"> & {
+  image?: boolean;
+  inconclusive?: boolean;
+  metrics?: {
+    files: number;
+    syntaxErrors: number;
+    classes: number;
+    metaErrors: number;
+    missing: number;
+    extra: number;
+    duplicates: number;
+    unlistedClasses: number;
+  };
+};
 const review = (detail: string): Outcome => ({ detail, review: true });
+const inconclusive = (detail: string): Outcome => ({
+  detail,
+  inconclusive: true,
+});
 const syntax = /;\s*transfer-syntax\s*=\s*"?([\d.]+)"?(?=\s*(?:;|$))/i;
 
 export function compareInventory(
@@ -39,6 +56,8 @@ export function compareInventory(
   let duplicates = 0,
     extra = 0,
     classes = 0,
+    metaErrors = 0,
+    unlistedClasses = 0,
     syntaxErrors = 0,
     image = false;
   for (const part of parts) {
@@ -47,10 +66,20 @@ export function compareInventory(
       return review(
         "A Study Instance UID differs from the requested study. Check the archive mapping.",
       );
+    const instance = data.string("x00080018"),
+      sopClass = data.string("x00080016");
+    if (
+      !instance ||
+      !sopClass ||
+      data.string("x00020003") !== instance ||
+      data.string("x00020002") !== sopClass
+    )
+      metaErrors++;
     const key = data.string("x0020000e") + "/" + data.string("x00080018");
     if (seen.has(key)) duplicates++;
     seen.add(key);
     if (!expected.has(key)) extra++;
+    else if (!expected.get(key)) unlistedClasses++;
     else if (
       expected.get(key) &&
       expected.get(key) !== data.string("x00080016")
@@ -66,11 +95,23 @@ export function compareInventory(
     (extra || missing || duplicates) &&
       `${missing} missing, ${extra} unexpected, ${duplicates} duplicate. Check for changes in release policy, inventory or derived images.`,
     classes && `${classes} SOP class mismatches.`,
+    metaErrors &&
+      `${metaErrors} files have missing or inconsistent media storage SOP identifiers.`,
     syntaxErrors &&
       `${syntaxErrors} parts have a missing transfer-syntax header parameter or one that differs from the file.`,
   ].filter(Boolean);
   return {
     image,
+    metrics: {
+      files: parts.length,
+      syntaxErrors,
+      classes,
+      metaErrors,
+      missing,
+      extra,
+      duplicates,
+      unlistedClasses,
+    },
     review: !!issues.length,
     detail: issues.length
       ? issues.join(" ")
@@ -112,6 +153,7 @@ type Check = {
   skip?: string;
   imageOf?: string;
   sample?: string;
+  metadata?: Inspect;
 };
 export type Evidence = Outcome & { requestId?: string; status: number };
 export type Target = {
@@ -152,22 +194,42 @@ const lookup =
     return { detail: "The first page returned only the selected study." };
   };
 const metadata =
-  (uid: string, series: string, instance: string): Inspect =>
-  (b, t) => {
-    if (!/^application\/dicom\+json\b/i.test(t))
-      return review("Expected DICOM JSON.");
-    const data = JSON.parse(new TextDecoder().decode(b));
-    return Array.isArray(data) &&
-      data.length === 1 &&
-      [
-        ["0020000D", uid],
-        ["0020000E", series],
-        ["00080018", instance],
-      ].every(([tag, value]) => data[0][tag]?.Value?.[0] === value)
-      ? { detail: "DICOM JSON matches all three UIDs." }
-      : review(
-          "Expected metadata for the selected study, series and instance.",
+  (uid: string, groups: Group[]): Inspect =>
+  (bytes, type) => {
+    if (!/^application\/dicom\+json\b/i.test(type))
+      return review("Expected application/dicom+json metadata.");
+    const data = JSON.parse(new TextDecoder().decode(bytes));
+    if (!Array.isArray(data) || !data.length)
+      return review("Expected a nonempty array of DICOM datasets.");
+    const expected = new Set(
+      groups.flatMap((g) => g.instance?.map((i) => g.uid + "/" + i.uid) ?? []),
+    );
+    for (const ds of data) {
+      const values = ["0020000D", "0020000E", "00080018"].map(
+        (tag) => ds?.[tag],
+      );
+      if (
+        values.some(
+          (t) =>
+            t?.vr !== "UI" || !Array.isArray(t.Value) || t.Value.length !== 1,
+        )
+      )
+        return review(
+          "Study, series and SOP instance tags should each contain one UI value in DICOM JSON.",
         );
+      const [study, series, instance] = values.map((v) => v.Value[0]);
+      if (study !== uid || !expected.delete(series + "/" + instance))
+        return review(
+          "Unexpected or duplicate metadata identifiers. Compare with the released FHIR inventory.",
+        );
+    }
+    return expected.size
+      ? review(expected.size + " listed instances missing from metadata.")
+      : {
+          detail:
+            data.length +
+            " metadata records match FHIR, including study, series and SOP instance identifiers.",
+        };
   };
 const frame: Inspect = (b, t) => {
   const parts = multipart(b, t, "application/octet-stream");
@@ -249,7 +311,7 @@ export function planChecks(
             (r) => !Number.isFinite(Date.parse(r.meta?.lastUpdated ?? "")),
           )
         )
-          return review(
+          return inconclusive(
             "Matches lack meta.lastUpdated. Cannot tell whether the server honored the time filter.",
           );
         return {
@@ -276,6 +338,7 @@ export function planChecks(
           address: root,
           accept: dicom,
           inspect: (b, t) => compareInventory(b, t, uid, groups),
+          metadata: metadata(uid, groups),
         },
         weight(groups.reduce((n, g) => n + (g.instance?.length || 0), 0)),
       );
@@ -296,6 +359,7 @@ export function planChecks(
           address,
           accept: dicom,
           inspect: (b, t) => compareInventory(b, t, uid, [group]),
+          metadata: metadata(uid, [group]),
         },
         weight(group.instance?.length ?? 0),
       );
@@ -321,7 +385,7 @@ export function planChecks(
             recommended: true,
             address: url + "/metadata",
             accept: "application/dicom+json",
-            inspect: metadata(uid, group.uid, item.uid),
+            inspect: metadata(uid, [{ uid: group.uid, instance: [item] }]),
           },
         });
         choices.set(route + "frame", {
@@ -352,6 +416,23 @@ export function planChecks(
     }
   }
   const plan = [...choices.values()].map((c) => c.check);
+  if (!targets.length)
+    plan.push({
+      title: "Updated since",
+      recommended: true,
+      skip: "No released inventory to compare.",
+    });
+  for (const check of plan.slice()) {
+    if (check.metadata)
+      plan.push({
+        title: check.title === "Series" ? "Series metadata" : "Study metadata",
+        sample: check.sample,
+        recommended: true,
+        address: check.address + "/metadata",
+        accept: "application/dicom+json",
+        inspect: check.metadata,
+      });
+  }
   for (const [title, skip] of [
     ["Study UID search", "No study UID."],
     [
@@ -363,31 +444,47 @@ export function planChecks(
   ]) {
     if (!plan.some((c) => c.title === title)) plan.push({ title, skip });
   }
+  for (const title of [
+    "Study metadata",
+    "Series metadata",
+    "Instance metadata",
+    "Frame 1",
+    "Rendered instance",
+  ]) {
+    if (!plan.some((c) => c.title === title))
+      plan.push({
+        title,
+        skip: "No corresponding retrieval address in the released inventory.",
+        recommended: true,
+      });
+  }
   return plan.sort((a, b) => Number(!!a.recommended) - Number(!!b.recommended));
 }
 type FetchCheck = (
   url: string,
   accept: string,
   title: string,
-) => Promise<Response>;
+) => Promise<Response | { response: Response; traceId: string }>;
 async function execute(c: Check, get: FetchCheck): Promise<Evidence> {
-  let response: Response;
+  let response: Response, traceId: string | undefined;
   try {
-    response = await get(c.address!, c.accept!, c.title);
+    const exchange = await get(c.address!, c.accept!, c.title);
+    if (exchange instanceof Response) response = exchange;
+    else ({ response, traceId } = exchange);
   } catch (error) {
     if (!(error instanceof TypeError || error instanceof DOMException))
       throw error;
     return {
       status: 0,
-      ...review(
+      ...inconclusive(
         "No response. Check the network, timeout and browser access in API requests.",
       ),
     };
   }
   const status = response.status;
-  const requestId = response.headers
-    .get("x-request-id")
-    ?.match(/^rq_[a-zA-Z0-9-]+$/)?.[0];
+  const requestId =
+    traceId ??
+    response.headers.get("x-request-id")?.match(/^rq_[a-zA-Z0-9-]+$/)?.[0];
   if (status !== 200) {
     void response.body?.cancel();
     const problem = (
@@ -414,7 +511,7 @@ async function execute(c: Check, get: FetchCheck): Promise<Evidence> {
       requestId,
       ...(bytes
         ? c.inspect!(bytes, response.headers.get("content-type") || "")
-        : review(
+        : inconclusive(
             "Stopped at the client’s 128 MiB limit. Response unverified.",
           )),
     };
@@ -429,6 +526,7 @@ async function execute(c: Check, get: FetchCheck): Promise<Evidence> {
   }
 }
 export type CheckFinding = Finding & {
+  inconclusive?: boolean;
   recommended?: boolean;
   source: "Skipped" | "Reused" | "Requested";
 };
@@ -447,6 +545,7 @@ export async function runRetrievalChecks(
         title,
         recommended,
         source: "Skipped",
+        inconclusive: !!imageOf,
         detail:
           check.skip ??
           "Could not confirm image dimensions on the sampled instance.",
@@ -462,6 +561,7 @@ export async function runRetrievalChecks(
       source: prior ? "Reused" : "Requested",
       requestId: result.requestId,
       review: result.review,
+      inconclusive: result.inconclusive,
       detail: [
         sample,
         result.status ? "HTTP " + result.status : "",

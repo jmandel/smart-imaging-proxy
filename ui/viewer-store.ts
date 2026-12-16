@@ -1,4 +1,10 @@
 import {
+  discoveryChecks,
+  grantChecks,
+  fhirChecks,
+  type Row,
+} from "./payload-checks";
+import {
   runRetrievalChecks,
   planChecks,
   compareInventory,
@@ -47,6 +53,7 @@ type Report = {
   conclusion?: string;
 };
 type Call = {
+  traceId: string;
   request: ReturnType<typeof inspectRequest>;
   response: Awaited<ReturnType<typeof inspectResponse>>;
   at: string;
@@ -67,6 +74,7 @@ type Credentials = {
   profileName: string;
   kid?: string;
   calls?: Call[];
+  discoveryRows?: Row[];
   iss: string;
   backend: boolean;
   allowed: string[];
@@ -145,6 +153,9 @@ const initial = {
   checking: "",
   planned: 0,
   inventory: [] as Finding[],
+  discoveryRows: [] as Row[],
+  grantRows: [] as Row[],
+  pages: [] as Row[],
   searchComplete: false,
   usedOverride: false,
   connectionMode: "",
@@ -288,6 +299,7 @@ async function capture(
   const method = options.method || "GET";
   const at = new Date().toISOString();
   const started = performance.now();
+  const traceId = crypto.randomUUID();
   let response: Response | undefined;
   try {
     response = await fetch(u, {
@@ -308,6 +320,7 @@ async function capture(
       response.status !== 406
     ) {
       evidence.set(u, {
+        requestId: traceId,
         status: response.status,
         review: true,
         detail: response.ok
@@ -317,6 +330,7 @@ async function capture(
     }
     const preview = await inspectResponse(response);
     logCall({
+      traceId,
       at,
       attempt: retryCount + 1,
       request: inspectRequest(
@@ -480,12 +494,15 @@ async function discover() {
   set({
     studies: [],
     discoveryIssue: "",
+    discoveryRows: [],
+    grantRows: [],
     preflight: false,
     interrupted: false,
     connected: false,
     calls: [],
     steps: [],
     inventory: [],
+    pages: [],
     planned: 0,
     spot: [],
     searchComplete: false,
@@ -527,6 +544,8 @@ async function discover() {
   const config = await (
     await request(iss + "/.well-known/smart-configuration")
   ).json();
+  credentials.discoveryRows = discoveryChecks(config, backend, signed);
+  set({ discoveryRows: credentials.discoveryRows });
   for (const field of backend
     ? ["token_endpoint"]
     : ["token_endpoint", "authorization_endpoint"]) {
@@ -695,6 +714,7 @@ async function resume(pending?: string) {
     alg: credentials.alg,
     scope: credentials.scope,
     calls: credentials.calls || [],
+    discoveryRows: credentials.discoveryRows ?? [],
     patient: credentials.patient,
     independentPatient: credentials.independentPatient,
   });
@@ -738,12 +758,12 @@ async function resume(pending?: string) {
   });
 }
 async function exchange(params: Record<string, string>) {
-  const grant = await (
-    await request(credentials.endpoint, {
-      method: "POST",
-      body: new URLSearchParams(params),
-    })
-  ).json();
+  const tokenResponse = await request(credentials.endpoint, {
+    method: "POST",
+    body: new URLSearchParams(params),
+  });
+  const grant = await tokenResponse.json();
+  set({ grantRows: grantChecks(grant, tokenResponse) });
   if (!grant.access_token)
     fail("The token response did not include an access token.");
   searches = authorizedSearches(
@@ -855,6 +875,7 @@ export async function search() {
     planned: 0,
     spot: [],
     inventory: [],
+    pages: [],
     searchComplete: false,
   });
   progress(2, "Searching for studies…", true);
@@ -879,9 +900,22 @@ export async function search() {
         _include: "ImagingStudy:endpoint",
       });
     for (let page = 0; next && page < 50; page++) {
-      const bundle = await (
-        await request(next, { headers: authorize() })
-      ).json();
+      const response: Response = await request(next, { headers: authorize() });
+      const bundle = await response.json();
+      const rows = fhirChecks(
+        bundle,
+        response.headers.get("content-type") || "",
+        expectedPatient,
+        page + 1,
+        totals.length + 1,
+        imaging,
+      );
+      set((s) => ({
+        pages: [
+          ...s.pages,
+          ...rows.map((r) => ({ ...r, requestId: s.calls.at(-1)?.traceId })),
+        ],
+      }));
       if (bundle.resourceType !== "Bundle")
         fail("Expected a FHIR search Bundle.");
       pages++;
@@ -932,7 +966,7 @@ export async function search() {
             ". " +
             issues.join(" "),
           review: !!issues.length,
-          requestId: s.calls.at(-1)?.requestId,
+          requestId: s.calls.at(-1)?.traceId,
         },
       ],
     }));
@@ -1010,6 +1044,18 @@ function targets() {
       };
     });
 }
+export function plannedChecks() {
+  return planChecks(targets(), evidence).map((c) => ({
+    title: c.title,
+    recommended: c.recommended,
+    skip: c.skip,
+    prior: c.address ? evidence.get(c.address) : undefined,
+    sample: c.sample,
+  }));
+}
+export function fileChecks() {
+  return [...evidence.values()].flatMap((x) => (x.metrics ? [x.metrics] : []));
+}
 export async function runChecks() {
   if (get().busy) return;
   const plan = planChecks(targets(), evidence);
@@ -1023,12 +1069,13 @@ export async function runChecks() {
         const operation =
           (accept === "application/fhir+json" ? "FHIR · " : "WADO-RS · ") +
           title;
-        return capture(
+        const response = await capture(
           target,
           { headers: { ...authorize(), Accept: accept } },
           operation,
           0,
         );
+        return { response, traceId: get().calls.at(-1)!.traceId };
       },
       (spot, checking) => set({ spot, checking }),
     );
@@ -1080,7 +1127,7 @@ function rememberRetrieval(
       ]
     : groups;
   const status = response.status,
-    requestId = get().calls.at(-1)?.requestId;
+    requestId = get().calls.at(-1)?.traceId;
   try {
     evidence.set(address, {
       status,

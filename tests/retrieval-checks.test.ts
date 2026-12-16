@@ -62,7 +62,11 @@ test("series-only releases skip the study and reuse the manual series request", 
     },
     (r) => (rows = r),
   );
-  expect(urls.every((url) => url.startsWith(target.imaging))).toBe(true);
+  expect(
+    urls.every(
+      (url) => url.startsWith(target.imaging) || url === series + "/metadata",
+    ),
+  ).toBe(true);
   expect(rows.find((c) => c.title === "Series")?.source).toBe("Reused");
   expect(rows.find((c) => c.title === "Full study")?.source).toBe("Skipped");
   expect(rows.find((c) => c.title === "Instance")?.source).toBe("Skipped");
@@ -86,9 +90,9 @@ test("observed instance supports optional checks and repeat plans send no duplic
         return Response.json(
           [
             {
-              "0020000D": { Value: ["9.22"] },
-              "0020000E": { Value: ["9.4"] },
-              "00080018": { Value: ["9.8"] },
+              "0020000D": { vr: "UI", Value: ["9.22"] },
+              "0020000E": { vr: "UI", Value: ["9.4"] },
+              "00080018": { vr: "UI", Value: ["9.8"] },
             },
           ],
           { headers: { "content-type": "application/dicom+json" } },
@@ -110,7 +114,7 @@ test("observed instance supports optional checks and repeat plans send no duplic
   expect(rows.find((c) => c.title === "Full study")?.review).toBe(true);
   expect(rows.find((c) => c.title === "Frame 1")?.detail).toContain("nonempty");
   expect(rows.find((c) => c.title === "Instance metadata")?.detail).toContain(
-    "matches",
+    "match",
   );
   expect(rows.find((c) => c.title === "Rendered instance")?.review).toBe(true);
   expect(sent.has(instance)).toBe(false);

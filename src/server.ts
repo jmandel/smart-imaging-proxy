@@ -57,9 +57,9 @@ async function script(name: string) {
     headers: { "Content-Type": "text/javascript" },
   });
 }
-function page(viewer = false, missing = false) {
+function page(viewer = false, missing = false, report = false) {
   return new Response(
-    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SMART Imaging · Reference sandbox</title><link rel="icon" href="/icon.svg"><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/console.css">${viewer ? '<link rel="stylesheet" href="/viewer.css">' : ""}</head><body><div id="root">${missing ? '<main class="wrap"><h1>Page unavailable</h1><a href="/">SMART Imaging Access</a></main>' : ""}</div><script type="module" src="/${viewer ? "viewer" : "app"}.js"></script></body></html>`,
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SMART Imaging · Reference sandbox</title><link rel="icon" href="/icon.svg"><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/console.css">${viewer ? '<link rel="stylesheet" href="/viewer.css">' : ""}</head><body><div id="root">${missing ? '<main class="wrap"><h1>Page unavailable</h1><a href="/">SMART Imaging Access</a></main>' : ""}</div><script type="module" src="/${report ? "report" : viewer ? "viewer" : "app"}.js"></script></body></html>`,
     {
       status: missing ? 404 : 200,
       headers: { "Content-Type": "text/html;charset=utf-8" },
@@ -299,6 +299,8 @@ export function start(
         return new Response(Bun.file(join(publicDir, p)), {
           headers: { "Content-Type": "text/javascript; charset=utf-8" },
         });
+      if (p === "/report") return page(true, false, true);
+      if (p === "/report.js") return script("report");
       if (p.startsWith("/examples/")) return example(p);
       if (["/server-setup", "/setup/"].includes(p))
         return Response.redirect(origin + "/setup" + u.search);

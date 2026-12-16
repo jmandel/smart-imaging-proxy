@@ -17,15 +17,21 @@ Choose normal, pages, retry or partial. To simulate a response, choose Simulate 
 
 In the [reference client]($ORIGIN/client), enter the sandbox’s clinical FHIR base. For discovery alone, choose Check discovery only. This reads SMART configuration and checks the advertised imaging and OAuth endpoints for the selected access method without registering an app or starting authorization.
 
-For a full check, choose Connect. Open “View client-generated server conformance report” to see the steps reached so far, including failed requests. If sign-in stalls on the authorization site, use Back to return to the client in the same tab. The client can report the steps before the redirect and whether it received a code. It cannot inspect the sign-in page. Opening the report sends no requests.
+For a full check, choose Connect. Open “Generate server conformance report” to see the steps reached so far, including failed requests. If sign-in stalls on the authorization site, use Back to return to the client in the same tab. The client can report the steps before the redirect and whether it received a code. It cannot inspect the sign-in page. Opening the report sends no requests.
 
 After authorization, choose Run conformance checks inside the report. The client chooses samples from the current search. It checks the released inventory and reuses earlier downloads, including the full study often retrieved by the preview. A successful study download alone cannot establish that the separate series and instance URLs work. No fixed patient, file count or modality is required.
 
 - Required (SHALL). Look up a study by identifier using the patient reference for each imaging server. Check series and instance retrieval using the series endpoint when present, otherwise the inherited study endpoint. Check full-study retrieval only at an advertised study endpoint. Compare the multipart DICOM headers, transfer syntax declarations and released UID sets, regardless of response order.
-- Recommended (SHOULD). Try _lastUpdated filtering, instance metadata, and for a confirmed image, frame 1 and rendered retrieval. These are sample requests for particular representations. An unavailable representation is not proof that every form of the operation is unsupported.
+- Recommended (SHOULD). Try _lastUpdated filtering, study, series and instance metadata, and for a confirmed image, frame 1 and rendered retrieval. These are sample requests for particular representations. An unavailable representation is not proof that every form of the operation is unsupported.
 - Reused, requested and skipped describe the evidence behind each result. A difference can reflect changes in access policy, the released inventory or image derivation. Inspect API requests and Copy report to follow up. Search again starts a fresh report.
 
 Checks sample each imaging server and archive origin, distinguishing inherited and separate series routes. They can download an entire study or series. Each additional response is limited to 128 MiB. Empty searches and interrupted flows show only what could be observed. See the [retrieval requirements](https://build.fhir.org/ig/argonautproject/smart-imaging/en/specification.html#retrieving-images-dicomweb-server).
+
+The table groups results by Discovery, Authorization, FHIR and DICOMweb. Select a status or filter by area, requirement level or text. Ready means a check still needs a request. Review identifies a discrepancy or unavailable operation. Unverified means the evidence was inconclusive. Not applicable means the operation does not apply to the current flow or data. Inspect opens the matching API request when a request ID is available.
+
+Payload checks cover selected SMART fields, FHIR searchset structure, patient references, UID syntax, counts, Endpoint resolution, DICOM file meta information, transfer syntax and inventory consistency. They do not validate every FHIR profile invariant or every DICOM attribute.
+
+Copy report and Save HTML include all rows regardless of filters. Open in new tab and Copy share link use a snapshot at /report#v1=… . The fragment contains compressed results, hostname, timestamp and access mode. Anyone with the link can read or modify that snapshot. It contains no patient identifiers, credentials, request bodies or endpoint paths. Opening it does not repeat the test. Use Save HTML if a link is too long for the recipient’s chat app.
 
 ## Follow the sample requests
 

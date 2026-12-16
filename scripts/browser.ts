@@ -101,33 +101,88 @@ async function checkReport(page: Page, total: number) {
   assert.equal(await page.$(panel + "[open]"), null);
   const before = await page.$$(".call");
   await page.click(panel + " summary");
-  await page.waitForSelector(".coverage button:enabled");
+  await page.waitForSelector(".server-report .primary:enabled");
   assert.equal((await page.$$(".call")).length, before.length);
-  assert.equal(await page.$(".workflow-checks :is(input,select)"), null);
-  await page.click(".coverage button");
+  const count = await page.$$eval(
+    ".report-section tbody tr",
+    (rs) => rs.length,
+  );
+  assert.ok(count >= 24);
+  assert.ok(await page.$('tr[data-result="Ready"]'));
+  await page.click(".server-report .primary");
   await page.waitForFunction(() =>
     document
-      .querySelector(".coverage")
+      .querySelector(".report-info")
       ?.textContent?.includes("Checks complete"),
   );
   const report = await page.$eval(
-    ".check-report",
+    ".server-report",
     (e) => (e as HTMLElement).innerText,
   );
-  assert.match(report, /Full study\s+Reused/i);
-  assert.match(report, /Series\s+(Requested|Reused)/i);
-  assert.match(report, /Instance\s+(Requested|Reused)/i);
-  assert.match(report, /Recommended · SHOULD/);
-  assert.match(report, /Instance metadata/);
-  assert.match(report, /Frame 1/);
-  assert.match(report, /Rendered instance/);
-  assert.ok(report.includes("all " + total + " released studies"));
+  const rows = await page.$$eval(".report-section tbody tr", (rs) =>
+    rs.map((r) => r.textContent!),
+  );
+  assert.ok(
+    rows.some((r) => r.includes("Full study") && r.includes("Reused")),
+    report,
+  );
+  for (const title of [
+    "Series",
+    "Instance",
+    "Frame 1",
+    "Rendered instance",
+    "Instance metadata",
+    "Study metadata",
+    "Series metadata",
+    "File meta information",
+    "Transfer syntax",
+    "SOP identifiers",
+  ])
+    assert.ok(
+      rows.some((r) => r.startsWith(title)),
+      title,
+    );
+  assert.ok(report.includes(total + " released stud"));
   assert.equal(
-    await page.$(".check-report .required .attention"),
+    await page.$('tr[data-level="SHALL"][data-result="Review"]'),
     null,
     report,
   );
+  assert.equal(await page.$('tr[data-result="Ready"]'), null);
   assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+  if (page.viewport()?.width === 375) {
+    const requests = (await page.$$(".call")).length;
+    await page.click('.report-counts button[data-result="Review"]');
+    assert.equal(await page.$('tr[data-result="Passed"]'), null);
+    await page.click('.report-counts button[data-result="All"]');
+    await page.select('[aria-label="Specification area"]', "FHIR");
+    assert.equal((await page.$$(".report-section")).length, 1);
+    await page.type('[aria-label="Filter checks"]', "SOP identifiers");
+    assert.equal((await page.$$(".report-section tbody tr")).length, 1);
+    await page.waitForSelector(".report-tools a");
+    const url = await page.$eval(
+      ".report-tools a",
+      (e) => (e as HTMLAnchorElement).href,
+    );
+    const snapshot = await page.browserContext().newPage();
+    let hits = 0;
+    snapshot.on("request", (r) => {
+      if (new URL(r.url()).pathname.startsWith("/s/")) hits++;
+    });
+    await snapshot.goto(url);
+    await snapshot.waitForSelector(".report-section");
+    assert.equal(
+      (await snapshot.$$(".report-section tbody tr")).length,
+      rows.length,
+    );
+    assert.equal(await snapshot.$(".inspect-row"), null);
+    assert.equal(hits, 0);
+    await snapshot.close();
+    assert.equal((await page.$$(".call")).length, requests);
+    await page.click(".report-filters button");
+    await page.click(".inspect-row");
+    assert.ok(await page.$("details.call[open]"));
+  }
   await page.click(panel + " summary");
 }
 async function smoke(page: Page, origin: string, id: string, mode: string) {

@@ -1,6 +1,6 @@
 import { connections, method } from "./connections";
-import { CheckReport } from "./check-report";
-import type { Finding } from "../src/checks";
+import { ServerReport } from "./server-report";
+import { connectionReport } from "./connection-report";
 import { activityURL } from "./saved";
 import { Footer } from "./footer";
 import { Edition, SlicePrint } from "./art";
@@ -727,7 +727,11 @@ function Calls() {
         </a>
       )}
       {calls.map((c, i) => (
-        <details className="call" key={c.requestId || c.at + i}>
+        <details
+          className="call"
+          id={"exchange-" + i}
+          key={c.requestId || c.at + i}
+        >
           <summary>
             <strong data-ok={c.status >= 200 && c.status < 300}>
               {c.status || "Failed"}
@@ -1152,290 +1156,58 @@ function SandboxChecks() {
   const [opened, toggle] = useState(false);
   return (
     <details className="workflow-checks" onToggle={() => toggle(true)}>
-      <summary>View client-generated server conformance report</summary>
+      <summary>Generate server conformance report</summary>
       {opened && <SandboxReport />}
     </details>
   );
 }
-function Coverage() {
-  const { spot, planned, checking, busy } = useViewer();
-  const completed = planned > 0 && !checking;
-  const reused = spot.filter((s) => s.source === "Reused").length;
-  const sent = spot.filter((s) => s.source === "Requested").length;
-  const review = spot.filter((s) => s.review).length;
-  return (
-    <section className="coverage">
-      {!completed && !checking && (
-        <>
-          <p>
-            The client reuses earlier responses and tests the remaining
-            operations with your search results. It may download a series or
-            full study (128 MiB per response limit).
-          </p>
-          <button
-            className="primary"
-            type="button"
-            disabled={busy}
-            onClick={() => void runChecks()}
-          >
-            Run conformance checks
-          </button>
-        </>
-      )}
-      {planned > 0 && (
-        <div role="status">
-          <strong>
-            {checking
-              ? `Checking ${spot.length + 1} of ${planned} · ${checking}`
-              : spot.length < planned ||
-                  spot.some((s) => s.source === "Skipped" && s.review)
-                ? "Checks stopped"
-                : "Checks complete"}
-          </strong>
-          {checking && <progress value={spot.length} max={planned} />}
-          <div>
-            {reused} reused · {sent} new requests ·{" "}
-            {spot.length - reused - sent} skipped · {review} to review
-          </div>
-        </div>
-      )}
-      {completed && (
-        <p className="hint">
-          Checks sample the available data. Choose “Search again” to start a
-          fresh report.
-        </p>
-      )}
-      <a
-        href={ig + "specification.html#retrieving-images-dicomweb-server"}
-        target="_blank"
-        rel="noreferrer"
-      >
-        Spec · DICOMweb retrieval ↗
-      </a>
-    </section>
-  );
-}
 function SandboxReport() {
-  const {
-    calls,
-    connected,
-    connectionMode,
-    preflight,
-    discoveryIssue,
-    interrupted,
-    usedOverride,
-    inventory,
-    searchComplete,
-    studies,
-    reports,
-    reportStatus,
-    spot,
-    parts,
-    busy,
-    error,
-    steps,
-  } = useViewer();
-  const findings: Finding[] = [];
-  const discovery = calls.find((c) => c.operation === "SMART discovery");
-  if (discovery || discoveryIssue)
-    findings.push({
-      title: "Discovery",
-      detail:
-        (error && discoveryIssue) ||
-        (usedOverride
-          ? "Manual imaging address used. Discovery of that service remains untested."
-          : steps[0]?.active
-            ? "Could not complete discovery. Check SMART configuration and advertised imaging services."
-            : "Read the SMART configuration and located imaging services."),
-      requestId: discovery?.requestId,
-      review: !!steps[0]?.active,
-    });
-  const registration = calls.find((c) => c.operation === "Client registration");
-  if (registration && registration.status === 201)
-    findings.push({
-      title: "Registration",
-      detail: "The registration endpoint returned HTTP 201.",
-      requestId: registration.requestId,
-    });
-  if (preflight)
-    findings.push({
-      title: "Discovery only",
-      detail:
-        "No registration, sign-in, study search or retrieval was attempted.",
-    });
-  if (interrupted)
-    findings.push({
-      title: "Authorization",
-      detail:
-        "No authorization code received. Token exchange, search and retrieval remain untested.",
-    });
-  if (connected)
-    findings.push({
-      title: "Access",
-      detail:
-        connectionMode + " · received a token with an imaging search grant.",
-      requestId: calls.find((c) => c.operation === "Token exchange")?.requestId,
-    });
-  findings.push(...inventory);
-  if (inventory.length && !searchComplete && !busy)
-    findings.push({
-      title: "Search",
-      detail: "Search is incomplete. The total is unknown.",
-      review: true,
-    });
-  if (searchComplete && !studies.length)
-    findings.push({
-      title: "Retrieval",
-      detail:
-        "No matches. Use a patient with studies to check image retrieval.",
-    });
-  const released = studies.filter(
-    (s) => s.resource.status !== "entered-in-error",
-  );
-  if (released.length) {
-    const incomplete = released.filter(
-      ({ resource: r }) =>
-        !r.series?.length ||
-        r.series.some(
-          (g) =>
-            !g.uid ||
-            !g.instance?.length ||
-            g.instance.some((item) => !item.uid || !item.sopClass?.code),
-        ),
-    ).length;
-    findings.push({
-      title: "Released inventory",
-      review: !!incomplete,
-      detail: incomplete
-        ? `${incomplete} studies have incomplete series, instance UIDs or SOP classes. Check the FHIR response before comparing downloads.`
-        : `Series, instance UIDs and SOP classes are listed for all ${released.length} released studies.`,
-    });
-    const absent = released.filter((s) => !s.uid).length;
-    const unreachable = released.filter(
-      (s) =>
-        !s.endpoint(s.resource) &&
-        !(
-          s.resource.series?.length &&
-          s.resource.series.every((r) => s.endpoint(r))
-        ),
-    ).length;
-    findings.push({
-      title: "Study links",
-      detail:
-        absent || unreachable
-          ? [
-              absent
-                ? absent + " missing a study UID. Check urn:dicom:uid."
-                : "",
-              unreachable
-                ? unreachable +
-                  " without a usable study or series address. Check included or contained WADO-RS Endpoints."
-                : "",
-            ].join(" ")
-          : "Found study UIDs and WADO-RS addresses for all " +
-            released.length +
-            " released studies.",
-      review: !!(absent || unreachable),
-    });
-  }
-  if (parts.length)
-    findings.push({
-      title: "Current preview",
-      detail:
-        "Retrieved " +
-        parts.length +
-        (parts.length === 1 ? " DICOM object." : " DICOM objects."),
-    });
-  if (reportStatus)
-    findings.push({
-      title: "Clinical reports",
-      detail:
-        "Could not load the optional reports. Check DiagnosticReport permissions.",
-      review: true,
-    });
-  const refs = reports
-    .flatMap((r) => (Array.isArray(r.imagingStudy) ? r.imagingStudy : []))
-    .filter(
-      (r) =>
-        r?.identifier?.system === "urn:dicom:uid" &&
-        typeof r.identifier.value === "string",
-    );
-  if (searchComplete && refs.length) {
-    const matched = refs.filter((r) =>
-      studies.some(
-        (s) => s.uid && s.uid === r.identifier?.value?.replace(/^urn:oid:/, ""),
-      ),
-    ).length;
-    findings.push({
-      title: "Clinical reports",
-      detail:
-        matched +
-        " of " +
-        refs.length +
-        " report references match visible study UIDs." +
-        (matched < refs.length
-          ? " Release policies can limit visibility."
-          : ""),
-      review: matched < refs.length,
-    });
-  }
-  for (const c of calls
-    .filter(
-      (c) =>
-        !c.operation.startsWith("WADO-RS · ") &&
-        !c.operation.startsWith("FHIR · ") &&
-        (c.status >= 400 || !c.status || c.status === 206),
-    )
-    .slice(-5)) {
-    const hint =
-      (
-        {
-          401: "Check registration and token validity.",
-          403: "Check patient binding and granted permissions.",
-          406: "Check the requested transfer syntax.",
-          206: "Partial response. Confirm whether all expected images were returned.",
-          503: "Service unavailable. Check later attempts.",
-        } as Record<number, string>
-      )[c.status] || "Inspect this step in API requests.";
-    findings.push({
-      title: c.operation,
-      detail: (c.status ? "HTTP " + c.status : "No response") + " · " + hint,
-      review: true,
-      requestId: c.requestId,
-    });
-  }
-  if (error && !interrupted && !discoveryIssue)
-    findings.push({
-      title: "Workflow stopped",
-      detail:
-        [
-          "Check SMART discovery for a token endpoint and an advertised imaging service.",
-          "Check client registration, permissions and the patient binding for each authorized imaging server.",
-          "Check the ImagingStudy search response and its pagination links. Expected a FHIR Bundle.",
-          "Check the study UID and the referenced WADO-RS Endpoint address.",
-          "Check the retrieval response, multipart boundaries and transfer syntax.",
-          "Check whether the client can decode this DICOM transfer syntax.",
-        ][Math.max(0, steps.length - 1)] ||
-        "Inspect API requests for the last response.",
-      review: true,
-    });
+  const { spot, planned, checking, busy, studies, connected, calls } =
+    useViewer();
+  const ready =
+    connected &&
+    studies.some((t) => t.resource.status !== "entered-in-error") &&
+    !planned;
+  const sent = spot.filter((r) => r.source === "Requested").length;
+  const reused = spot.filter((r) => r.source === "Reused").length;
+  const stopped =
+    spot.length < planned ||
+    spot.some((r) => r.source === "Skipped" && r.review);
+  const data = connectionReport();
+  const available = new Set<string | undefined>(calls.map((c) => c.traceId));
+  for (const r of data.rows)
+    if (!available.has(r.requestId)) delete r.requestId;
   return (
-    <>
-      <p>
-        The reference client checks only the steps it reached. Opening this
-        report sends no requests.
-      </p>
-      <CheckReport
-        title="SMART Imaging · Client-generated server conformance report"
-        findings={findings}
-        extra={spot}
-      >
-        {connected && released.length > 0 && <Coverage />}
-      </CheckReport>
-    </>
+    <ServerReport
+      data={data}
+      busy={busy}
+      run={ready ? runChecks : undefined}
+      progress={
+        checking
+          ? {
+              text: `Checking ${spot.length + 1} of ${planned} · ${checking}`,
+              total: planned,
+              value: spot.length,
+            }
+          : undefined
+      }
+      summary={
+        planned
+          ? `${stopped ? "Checks stopped" : "Checks complete"} · ${sent} new requests · ${reused} reused. Choose “Search again” for a fresh report.`
+          : undefined
+      }
+      inspect={(id) => {
+        const i = calls.findIndex((c) => c.traceId === id);
+        const el = document.querySelector<HTMLDetailsElement>("#exchange-" + i);
+        if (el) {
+          el.open = true;
+          el.querySelector("summary")?.focus({ preventScroll: true });
+          el.scrollIntoView({ block: "center" });
+        }
+      }}
+    />
   );
 }
-
 function Viewer() {
   const count = useViewer((s) => s.calls.length);
   const base = useViewer((s) => s.iss);
