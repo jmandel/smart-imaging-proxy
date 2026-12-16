@@ -52,7 +52,7 @@ export function multipart(
   }
   return result;
 }
-// Small preview decoder for the sample files: unsigned monochrome Explicit VR Little Endian.
+// Small preview decoder for the sample files: unsigned monochrome or interleaved RGB Explicit VR Little Endian.
 export function decode(part: Part) {
   const b = part.bytes;
   if (decoder.decode(b.subarray(128, 132)) !== "DICM") return;
@@ -62,7 +62,7 @@ export function decode(part: Part) {
     width = NaN,
     intercept = 0,
     slope = 1;
-  let x, y, bits, samples, photo, signed;
+  let planar, x, y, bits, samples, photo, signed;
   for (let i = 132; i + 8 <= b.length;) {
     const tag = u16(i) * 65536 + u16(i + 2);
     const vr = String.fromCharCode(b[i + 4], b[i + 5]);
@@ -93,6 +93,7 @@ export function decode(part: Part) {
       if (part.syntax !== "1.2.840.10008.1.2.1") return;
     }
     if (length === 2) {
+      if (tag === 0x00280006) planar = u16(i);
       if (tag === 0x00280010) y = u16(i);
       if (tag === 0x00280011) x = u16(i);
       if (tag === 0x00280100) bits = u16(i);
@@ -105,6 +106,26 @@ export function decode(part: Part) {
     if (tag === 0x00281052) intercept = parseFloat(text());
     if (tag === 0x00281053) slope = parseFloat(text());
     if (tag === 0x7fe00010) {
+      if (
+        x &&
+        y &&
+        x * y <= 16000000 &&
+        samples === 3 &&
+        planar === 0 &&
+        bits === 8 &&
+        !signed &&
+        photo === "RGB" &&
+        length === 3 * x * y
+      ) {
+        const pixels = new ImageData(x, y);
+        for (let j = 0; j < x * y; j++) {
+          pixels.data[4 * j] = b[i + 3 * j];
+          pixels.data[4 * j + 1] = b[i + 3 * j + 1];
+          pixels.data[4 * j + 2] = b[i + 3 * j + 2];
+          pixels.data[4 * j + 3] = 255;
+        }
+        return pixels;
+      }
       if (
         !x ||
         !y ||

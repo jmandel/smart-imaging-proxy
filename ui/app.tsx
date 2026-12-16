@@ -1,3 +1,5 @@
+import { SearchRoute } from "./routes";
+import { Admin } from "./admin";
 import { Footer } from "./footer";
 import { Edition, Plate } from "./art";
 import { save as remember } from "./saved";
@@ -244,7 +246,9 @@ function Client({ data: d }: { data: any }) {
         <aside>
           <section className="card">
             <h2>
-              {d.empty && !backend ? "Sample patients" : "Sample patient"}
+              {d.artPatient || (d.empty && !backend)
+                ? "Sample patients"
+                : "Sample patient"}
             </h2>
             <div className="account">
               <Plate index={0} compact />
@@ -267,6 +271,13 @@ function Client({ data: d }: { data: any }) {
                   "One mapped study"}
               </span>
             </div>
+            {d.artPatient && (
+              <div className="account">
+                <Plate index={2} compact />
+                <b>Art · {d.artPatient}</b>
+                <span>Geometric test patterns · CT, MR, X-ray and RGB</span>
+              </div>
+            )}
             {d.empty && !backend && (
               <div className="account empty">
                 <Plate index={3} compact />
@@ -296,6 +307,12 @@ function Client({ data: d }: { data: any }) {
               <summary>Example search after authorization</summary>
               <h3>{d.patient}</h3>
               <Copy value={d.search} />
+              {d.artSearch && (
+                <>
+                  <h3>{d.artPatient}</h3>
+                  <Copy value={d.artSearch} />
+                </>
+              )}
               {!backend && d.empty && (
                 <>
                   <h3>{d.empty}</h3>
@@ -323,10 +340,22 @@ function Client({ data: d }: { data: any }) {
       {d.topology && (
         <details className="card">
           <summary>More tests</summary>
-          <p>Each example has its own clinical base and app registration.</p>
+          <p>
+            Start at the clinical FHIR base in each example. Follow discovery to
+            find where to search for Sam’s studies. Each example needs its own
+            app registration.
+          </p>
           {Object.entries(presets).map(([id, name]) => (
-            <a className="item" key={id} href={"/s/" + id}>
-              {name} →
+            <a
+              className="item layout-option"
+              key={id}
+              href={"/s/" + id}
+              aria-current={pathname === "/s/" + id ? "page" : undefined}
+            >
+              <span>
+                {name} {pathname === "/s/" + id ? "· Current" : "→"}
+              </span>
+              <SearchRoute id={id} />
             </a>
           ))}
         </details>
@@ -336,6 +365,9 @@ function Client({ data: d }: { data: any }) {
 }
 const api = "/api/sandboxes" + (id ? "/" + id : "");
 function Setup({ data: d }: { data?: any }) {
+  const [same, unify] = useState(
+    !!d?.clinicalBase && d.clinicalBase === d.imagingBase,
+  );
   const [picked, change] = useState<string[]>(() => {
     if (d)
       return roles.filter(
@@ -403,7 +435,7 @@ function Setup({ data: d }: { data?: any }) {
     <>
       <small>{d ? "Private operator settings" : "Server setup"}</small>
       <h1>{d ? d.name : "Offer a sandbox"}</h1>
-      {!d && <Selector picked={picked} change={change} />}
+      {!d && <Selector same={same} picked={picked} change={change} />}
       {d && <Instructions d={d} api={api} operatorKey={credential} />}
       {d && credential && (
         <OperatorActivity url={api + "/activity"} secret={credential} />
@@ -412,8 +444,8 @@ function Setup({ data: d }: { data?: any }) {
         <h2>{d ? "Edit settings" : "Connect your services"}</h2>
         {!d && (
           <p>
-            Use test endpoints only. After saving, you’ll get the configuration
-            and requests to try on your servers.
+            Enter your test endpoints. We’ll generate the settings and sample
+            requests for this combination of services.
           </p>
         )}
         <form onSubmit={save}>
@@ -430,7 +462,7 @@ function Setup({ data: d }: { data?: any }) {
               }}
             />
           </label>
-          <ServiceFields d={d} picked={picked} />
+          <ServiceFields same={same} unify={unify} d={d} picked={picked} />
           {d && (
             <>
               <label>
@@ -511,6 +543,8 @@ function App() {
           busy ? (
             "Loading…"
           ) : null
+        ) : pathname === "/admin" ? (
+          <Admin />
         ) : pathname === "/interop" ? (
           <Interop />
         ) : pathname === "/" ? (

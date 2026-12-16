@@ -18,11 +18,13 @@ With Bun installed, run `bun install --frozen-lockfile` and `bun run start`. Ope
 
 - `bun run check` runs TypeScript and tests, including external service fixtures, a mock archive and per-client conditions.
 - `bun run browser` starts an in-memory instance for Chromium checks. Set CHROME_PATH if needed.
-- `bun run probe --base http://127.0.0.1:4210/s/demo --mode patient` tests a running instance. Substitute `backend` for service access or add `--patient robin-example` to exercise an empty patient search.
+Read the [sample client](public/examples/imaging-check.mjs) as API documentation in eight steps, from discovery to cleanup. To try it with Node 22+ or Bun, [download the same source](https://imaging.argo.run/examples/imaging-check.mjs) and run `node imaging-check.mjs --base https://imaging.argo.run/s/demo --mode patient`.
+
+**Repository shortcut.** `probe` is the package.json shortcut for that same file. From this directory, `bun run probe --base http://127.0.0.1:4210/s/demo --mode patient` tests a running instance. Substitute `confidential` for a signed interactive app or `backend` for service access or add `--patient robin-example` to exercise an empty patient search.
 
 ## Data and lifetime
 
-Sam Example has a chest CT with a synthetic lung nodule, paired T1 and T2 brain MRI and two PA chest radiographs showing an effusion and follow-up. The mixed preset serves CT and MRI at the primary endpoint and chest imaging at a second endpoint. Sam's sample guardian can see only the CT. Robin has no studies. See [fixture provenance](data/README.md).
+The shared demo also offers Art Example for geometric CT, MR, X-ray and RGB test patterns. Sam Example has a chest CT with a synthetic lung nodule, paired T1 and T2 brain MRI and two PA chest radiographs showing an effusion and follow-up. The mixed preset serves CT and MRI at the primary endpoint and chest imaging at a second endpoint. Sam's sample guardian can see only the CT. Robin has no studies. See [fixture provenance](data/README.md).
 
 Use synthetic data exclusively. The service implements selected clinical reads, ImagingStudy search and a WADO-RS gateway. Production identity proofing, clinician launch and general archive operations are outside its scope. Sample release rules, introspection permissions and signed address formats are local agreements.
 
@@ -41,3 +43,17 @@ See [UX audit and independent developer trials](UX-AUDIT.md) for earlier test re
 See the [counterparty lab](counterparty/README.md) for the reproducible Keycloak, HAPI FHIR and Orthanc trials. The [results](https://imaging.argo.run/interop) cover all 16 role selections and four combined FHIR setups for public, confidential and Backend Services clients.
 
 The [previous DigitalOcean stack](https://github.com/jmandel/smart-imaging-proxy/tree/93e68b887588d72496ed7b83940187858180827a) used a separate database and registration flow. Create new registrations for the reference environment.
+
+## Request activity
+
+Use Saved setups to reopen a registration’s Request activity or an operator’s Sandbox activity. Both views refresh with authenticated snapshots every four seconds. Pause to inspect a request. The reference client also links browser calls to matching server activity when a private registration is available. See [debugging requests](public/guides/debug.txt).
+
+Run `bun scripts/activity.ts` and `bun scripts/organizer.ts` to check the private consoles in Chromium against isolated servers. Run [the recovery rehearsal](deploy/backup/README.md) to test encrypted snapshots and fresh sign-in.
+
+### Private organizer deployment
+
+Leave ADMIN_TOKEN unset on the public deployment. Both /admin and /api/admin/activity return 404 by default. On a private instance, inject a random organizer key through the environment, open /admin and enter that key. The browser holds it in memory for this tab. This is a single read-only organizer credential. Identity provider and allowlist integration remain open for a shared deployment. Use Present totals to hide names and individual requests during screen sharing.
+
+The console requests GET /api/admin/activity with an Authorization bearer header every five seconds. The minutes parameter accepts 15, 60, 1440 or 2880. Filters sandbox, client (registration alias), mode, operation, status, condition, requestId, grantId, bucket and metric narrow the latest 500 matching details. Counts and stage observations cover the whole selected window. External services and cached discovery can leave gaps.
+
+SQLite adds activity_coverage_v1 and activity_counts_v1 on startup. There is no historical backfill. UTC minute buckets expire within 48 hours and are grouped by hour for long windows. The first and last intervals can be partial. Active registrations are distinct within each sandbox. Latency is a histogram upper bound. Detail is capped at 100 requests per registration and may disappear sooner than totals. A rollback to the previous binary ignores the added tables. Keep the database and public origin unchanged for durable links.

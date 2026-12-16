@@ -604,3 +604,155 @@ test("external patient setup defaults to one record and can opt in and out of an
   expect(await info()).not.toHaveProperty("emptySearch");
   expect(await guide()).not.toContain("case-2");
 });
+
+test("agent index links only to served guides and public presets", async () => {
+  const origin = local();
+  const root = await (await send(origin + "/llms.txt")).text();
+  const full = await (await send(origin + "/llms-full.txt")).text();
+  expect(root.length).toBeLessThan(4000);
+  expect(full).not.toMatch(/\$ORIGIN|bun run probe|\/s\/art\b/);
+  const paths = [...root.matchAll(/\/guides\/[a-z-]+\.txt/g)];
+  expect(paths.length).toBeGreaterThanOrEqual(7);
+  for (const [path] of paths) {
+    const res = await send(origin + path);
+    expect(res.status).toBe(200);
+    expect(full).toContain(await res.text());
+  }
+  const base = await create(origin, { mode: "complete", name: "Unlisted" });
+  const presets = await json(send(origin + "/api/presets"));
+  expect(presets.map((s: any) => s.id)).toEqual([
+    "demo",
+    "unified",
+    "independent",
+    "mixed",
+  ]);
+  expect(JSON.stringify(presets)).not.toContain(base.id);
+  for (const item of presets) {
+    const info = await json(send(item.info));
+    expect(info.clinicalBase).toBe(item.clinicalBase);
+    expect(await (await send(item.guide)).text()).toContain(info.search);
+  }
+});
+test("operator can compare submitted public discovery documents for both roles without a fetch", async () => {
+  const origin = local(),
+    { id, key } = await create(origin, {
+      mode: "external-ehr",
+      clinicalBase: "https://ehr.example/fhir",
+    });
+  const api = origin + "/api/sandboxes/" + id;
+  const { discovery } = await json(send(api, undefined, key));
+  const url = api + "/check-discovery";
+  for (const role of ["clinical", "imaging"]) {
+    const document = discovery[role];
+    expect((await send(url, { role, document })).status).toBe(403);
+    expect((await json(send(url, { role, document }, key))).matches).toBe(true);
+    const check = await json(
+      send(
+        url,
+        {
+          role,
+          document: { ...document, issuer: "https://elsewhere.example" },
+        },
+        key,
+      ),
+    );
+    expect(check.matches).toBe(false);
+    expect(check.mismatches).toEqual(["issuer"]);
+  }
+  expect(
+    (await send(url, { role: "clinical", document: null }, key)).status,
+  ).toBe(400);
+});
+test("one demo registration can select different synthetic patients over JSON", async () => {
+  const base = local() + "/s/demo";
+  const info = await json(send(base + "/info"));
+  const redirect_uri = "http://localhost:3000/callback";
+  const { client_id } = await json(
+    send(base + "/register", { redirect_uris: [redirect_uri] }),
+    201,
+  );
+  async function choose(patient: string) {
+    const code_verifier = randomBytes(32).toString("base64url");
+    const state = randomBytes(24).toString("hex");
+    const query = new URLSearchParams({
+      client_id,
+      redirect_uri,
+      state,
+      response_type: "code",
+      aud: info.clinicalBase,
+      scope:
+        "launch/patient patient/ImagingStudy.rs patient/Patient.r patient/DiagnosticReport.rs",
+      code_challenge_method: "S256",
+      code_challenge: createHash("sha256")
+        .update(code_verifier)
+        .digest("base64url"),
+    });
+    const picker = await json(
+      fetch(info.sampleAuthorization + "?" + query, {
+        headers: { Accept: "application/json" },
+      }),
+    );
+    expect(picker.accounts).toEqual([
+      "sam-example",
+      "art-example",
+      "robin-example",
+    ]);
+    const post = () =>
+      fetch(info.sampleAuthorization, {
+        method: "POST",
+        body: new URLSearchParams({ patient, request: picker.request }),
+        redirect: "manual",
+      });
+    const r = await post();
+    expect(r.status).toBe(303);
+    const callback = new URL(r.headers.get("location")!);
+    expect(callback.searchParams.get("state")).toBe(state);
+    expect((await post()).status).toBe(400);
+    const grant = await json(
+      fetch(base + "/token", {
+        method: "POST",
+        body: new URLSearchParams({
+          client_id,
+          code_verifier,
+          redirect_uri,
+          grant_type: "authorization_code",
+          code: callback.searchParams.get("code")!,
+        }),
+      }),
+    );
+    expect(grant.patient).toBe(patient);
+    return grant.access_token;
+  }
+  const art = await choose(info.artPatient),
+    sam = await choose(info.patient);
+  const record = await json(
+    send(info.clinicalBase + "/Patient/art-example", undefined, art),
+  );
+  expect(record.name[0].given).toEqual(["Art"]);
+  for (const [url, token, other] of [
+    [info.artSearch, art, sam],
+    [info.search, sam, art],
+  ]) {
+    const bundle = await json(send(url, undefined, token));
+    const path = await retrieve(bundle, token, 4);
+    expect((await send(url, undefined, other)).status).toBe(403);
+    expect((await send(path, undefined, other)).status).toBe(403);
+    const report = (
+      await json(
+        send(info.clinicalBase + "/DiagnosticReport", undefined, token),
+      )
+    ).entry[0].resource;
+    expect(report.imagingStudy[0].identifier.value).toBe(
+      bundle.entry[0].resource.identifier[0].value,
+    );
+    expect(
+      (
+        await send(
+          info.clinicalBase + "/DiagnosticReport/" + report.id,
+          undefined,
+          other,
+        )
+      ).ok,
+    ).toBe(false);
+  }
+});

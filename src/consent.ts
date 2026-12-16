@@ -29,7 +29,8 @@ export function consent(
 <p>Allow <strong>${html(client)}</strong> to search and download the selected account’s studies. You’ll return to <strong>${html(new URL(redirect).origin)}</strong>.</p>
 <form method="post" action="${html(config.base)}/authorize">
 <input type="hidden" name="request" value="${requestId}">
-${choice(config.patient, "With studies")}
+${choice(config.patient, config.artPatient ? "CT, MRI and chest X-rays" : "With studies")}
+${config.artPatient ? choice(config.artPatient, "Geometric test patterns · CT, MR, X-ray and RGB") : ""}
 ${config.empty ? choice(config.empty, "No studies (optional test)") : ""}
 ${config.guardian ? choice(config.guardian, "Guardian for " + html(config.patient)) : ""}
 <button type="submit" name="cancel" value="1">Cancel</button>

@@ -116,39 +116,24 @@ export function Plate({
   );
 }
 export function Emblem() {
+  return <Drawing mark />;
+}
+export function RoleMark({ index }: { index: number }) {
   return (
-    <svg
-      viewBox="0 0 36 36"
-      aria-hidden="true"
-      width="32"
-      height="32"
-      fill="none"
-    >
-      {series(7, (i) => (
-        <path
-          key={i}
-          d={line([
-            [1, i * 4 + 9],
-            [14, i * 4 + 1],
-            [23, i * 4 + 10],
-            [35, i * 4 + 2],
-          ])}
-          stroke={i === 3 ? "var(--red)" : "currentColor"}
-          strokeWidth="2.3"
-        />
-      ))}
-    </svg>
+    <span className="role-mark">
+      <Plate index={index} compact />
+    </span>
   );
 }
 // Interpolate between two independently sampled folds. The lines bend together
 // at shared x coordinates. Reversing the gaps would make them cross.
-export function Drawing() {
+export function Drawing({ mark = false }: { mark?: boolean } = {}) {
   const { seed } = useContext(Print);
   const roll = random(seed ^ 7745);
   const width = 1080,
     height = 174;
   const count = 10 + Math.floor(roll() * 6),
-    rows = 33;
+    rows = mark ? 7 : 33;
   const curved = roll() > 0.5;
   const x = series(count, (i) =>
     i === 0
@@ -166,8 +151,10 @@ export function Drawing() {
   const phase = Math.floor(roll() * 4);
   return (
     <svg
-      className="frieze"
-      viewBox={`0 0 ${width} ${height}`}
+      className={mark ? "edition-mark" : "frieze"}
+      width={mark ? 32 : undefined}
+      height={mark ? 32 : undefined}
+      viewBox={mark ? `${x[3] - 87} 0 174 174` : `0 0 ${width} ${height}`}
       fill="none"
       aria-hidden="true"
     >
@@ -190,7 +177,7 @@ export function Drawing() {
             }
             key={i}
             stroke={colors[(phase + Math.floor(t * 3.99)) % 4]}
-            strokeWidth="1.8"
+            strokeWidth={mark ? 7.5 : 1.8}
             strokeLinejoin="round"
           />
         );

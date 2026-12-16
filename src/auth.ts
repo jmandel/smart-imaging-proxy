@@ -53,7 +53,7 @@ type Client = {
   keys: Map<string, Key>;
 };
 
-// Restarting this local server clears registrations, grants and pending logins.
+// Registrations reload from SQLite. Pending flows and grants end on restart.
 class Store {
   // Keep the identity signing key distinct from registered client keys.
   ready?: Promise<void>;
@@ -66,7 +66,12 @@ class Store {
   requests = new Map<string, Pending>();
   codes = new Map<
     string,
-    Pending & { patient: string; fhirUser: string; authorizationMs: number }
+    Pending & {
+      patient: string;
+      fhirUser: string;
+      authorizationMs: number;
+      authorizedAt: number;
+    }
   >();
   grants = new Map<string, Grant>();
   used = new Map<string, { exp: number }>();
@@ -351,6 +356,7 @@ function authorize(
   c: Config,
   db: Store,
   requestId?: string,
+  asJson = false,
 ) {
   const client_id = p.get("client_id") || "",
     client = db.clients.get(client_id);
@@ -405,14 +411,28 @@ function authorize(
     scope,
     exp: now() + 300,
   });
-  return consent(
-    granted.includes("fhirUser") ? c : { ...c, guardian: undefined },
-    request,
-    client.name,
-    redirect,
-  );
+  const choices = granted.includes("fhirUser")
+    ? c
+    : { ...c, guardian: undefined };
+  if (asJson)
+    return json({
+      request,
+      expires_in: 300,
+      accounts: [
+        choices.patient,
+        choices.artPatient,
+        choices.empty,
+        choices.guardian,
+      ].filter(Boolean),
+    });
+  return consent(choices, request, client.name, redirect);
 }
-function selectAccount(p: URLSearchParams, c: Config, db: Store) {
+function selectAccount(
+  p: URLSearchParams,
+  c: Config,
+  db: Store,
+  requestId: string,
+) {
   const started = performance.now();
   const request = p.get("request") || "",
     item = db.requests.get(request);
@@ -425,14 +445,16 @@ function selectAccount(p: URLSearchParams, c: Config, db: Store) {
   if (p.has("cancel") || condition === "deny") {
     target.searchParams.set("error", "access_denied");
     record(c.base, item.client_id, {
-      requestId: item.requestId,
+      requestId,
       method: "POST",
       path: "/authorize",
       status: 303,
       ms: 0,
       condition: condition ? "authorization." + condition : undefined,
       checks: ["registration"],
-      reason: "Authorization denied by test condition",
+      reason: condition
+        ? "Authorization denied by test condition"
+        : "Authorization declined",
     });
   } else {
     const selected = p.get("patient");
@@ -441,17 +463,40 @@ function selectAccount(p: URLSearchParams, c: Config, db: Store) {
       selected === c.guardian &&
       item.scope.split(" ").includes("fhirUser");
     const patient = guardian ? c.patient : selected;
-    if (patient !== c.patient && patient !== c.empty)
+    if (
+      !patient ||
+      (patient !== c.patient && patient !== c.artPatient && patient !== c.empty)
+    )
       return fail("invalid_request", "Select a sample account.");
     const code = id();
     const fhirUser =
       clinical(c) +
       (guardian ? "/RelatedPerson/" + c.guardian : "/Patient/" + patient);
+    const authorizedAt = Date.now(),
+      authorizationMs = performance.now() - started;
+    // Count the redirect now, including cases where the app never exchanges its code.
+    // Only publish its private detail when the client proves the verifier.
+    record(
+      c.base,
+      item.client_id,
+      {
+        requestId,
+        method: "POST",
+        path: "/authorize",
+        status: 303,
+        ms: authorizationMs,
+        note: "Authorization code",
+      },
+      "metrics",
+      authorizedAt,
+    );
     db.codes.set(code, {
       ...item,
+      requestId,
       patient,
       fhirUser,
-      authorizationMs: performance.now() - started,
+      authorizationMs,
+      authorizedAt,
       exp: now() + 60,
     });
     target.searchParams.set("code", code);
@@ -584,16 +629,22 @@ async function exchange(
   const response = await issue(db, item.client_id, item.scope, c, item);
   const issued = await response.clone().json();
   // Wait for proof of the verifier before attributing either half of the flow.
-  record(c.base, item.client_id, {
-    method: "POST",
-    path: "/authorize",
-    status: 303,
-    ms: item.authorizationMs,
-    note: "Authorization code",
-    requestId: item.requestId,
-    grantId: issued.grantId,
-    checks: ["registration"],
-  });
+  record(
+    c.base,
+    item.client_id,
+    {
+      method: "POST",
+      path: "/authorize",
+      status: 303,
+      ms: item.authorizationMs,
+      note: "Authorization code",
+      requestId: item.requestId,
+      grantId: issued.grantId,
+      checks: ["registration"],
+    },
+    "detail",
+    item.authorizedAt,
+  );
   record(c.base, item.client_id, {
     method: "POST",
     path: "/token",
@@ -775,12 +826,18 @@ export async function auth(req: Request, config: Config): Promise<Response> {
     )
       return discovery(config);
     if (path === "/authorize")
-      return authorize(url.searchParams, config, db, requestId);
+      return authorize(
+        url.searchParams,
+        config,
+        db,
+        requestId,
+        req.headers.get("accept")?.trim() === "application/json",
+      );
   }
   if (req.method === "POST") {
     if (path === "/register") return register(req, db, config.base);
     const p = new URLSearchParams(await req.text());
-    if (path === "/authorize") return selectAccount(p, config, db);
+    if (path === "/authorize") return selectAccount(p, config, db, requestId);
     if (path === "/introspect") return introspect(req, p, config, db);
     if (path === "/revoke") {
       const token = p.get("token") || "";

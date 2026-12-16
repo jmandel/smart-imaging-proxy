@@ -8,6 +8,7 @@ export interface Config {
   alternate?: boolean;
   contextSecret?: string;
   issuer?: string;
+  artPatient?: string;
   topology?: "unified" | "anchored" | "independent" | "mixed";
   secondaryBase?: string;
   independentPatient?: string;

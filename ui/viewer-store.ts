@@ -1,3 +1,4 @@
+import artCards from "./art-cards.json";
 import { save, savedClient, privateLink } from "./saved";
 import { inspectRequest, inspectResponse } from "./inspect";
 import { signingKey, type Algorithm } from "./client-key";
@@ -819,6 +820,9 @@ export async function retrieve() {
   const { study, studies, series, instance } = get();
   const stack = studies[Number(study)]?.resource.series?.[Number(series || 0)];
   const preview: Record<string, number> = {
+    ...Object.fromEntries(
+      artCards.flatMap((a) => a.labels.map((label) => [label, a.depth])),
+    ),
     "SYNTHETIC: Axial lung": 20,
     "SYNTHETIC: Coronal chest": 8,
     "SYNTHETIC: Axial T1": 11,

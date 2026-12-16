@@ -1,0 +1,44 @@
+# Create, manage and share a test setup
+
+A sandbox is a set of services. A client registration belongs to one sandbox. For app testing you can [register directly]($ORIGIN/guides/client.txt) without creating another sandbox. For a partially external setup see [service combinations]($ORIGIN/guides/services.txt).
+
+## Open an API-created setup in a browser
+
+For a standalone sandbox, POST application/json to $ORIGIN/api/sandboxes with {"mode":"complete","name":"My test sandbox"}. The 201 response includes base (S) and private_url. To use the shared sandbox, skip creation and register directly at $ORIGIN/s/demo/register.
+
+Opening private_url, including its fragment, verifies access and adds an entry to Saved setups. A sandbox and each of its clients have separate links.
+
+- Sandbox operator link — $ORIGIN/manage?id=<id>#key=<key> opens service configuration and sandbox activity.
+- Client developer link — S#debug=<debug_key> opens activity and test controls for one registration. The reference registration response includes this private_url.
+
+## Use a saved browser setup from an agent
+
+Saved setups → Copy for agent exports one entry. Copy all for agent exports all entries. The JSON contains origin and a setups array. Each entry includes kind, name, id, sandbox (S), clinicalBase, privateURL and, for clients, method.
+
+- For kind=sandbox, use the key fragment as Authorization: Bearer <key> on $ORIGIN/api/sandboxes/<id> and its subresources.
+- For kind=client, use the debug fragment as Authorization: Bearer <debug_key> on S/diagnostics and S/conditions. The client ID is the entry’s id.
+
+Private links and exports contain credentials for the issuing reference site. The public setup URL is S without a fragment. Exports omit OAuth tokens, cookies, archive credentials and signing keys. A signed client can reuse its key in the original browser profile. An independent agent can register its own public key. Forget removes the local bookmark only.
+
+## Manage and verify a setup
+
+POST with "allowDraft":true saves a setup even if a required origin is missing from TRUSTED_ORIGINS. The response then contains enabled=false. GET $ORIGIN/api/sandboxes/<id> with the operator key returns pendingOrigins, the exact list the host needs to configure (@jmandel for the hosted sandbox). Once pendingOrigins is empty, PUT {"enabled":true} activates the public page and test endpoints.
+
+The operator response contains discovery.clinical and discovery.imaging. Publish the matching document at each FHIR base you run, appending /.well-known/smart-configuration to the full base path. Preserve your actual capabilities. If clinicalBase and imagingBase coincide, publish once with smart-imaging-access on the base itself and search using the local patient ID. For separate endpoints use the absolute clinical patient URL. Allow anonymous GET and CORS for browser discovery. The private setup page checks the published values directly from the browser. Do not publish the full operator response.
+
+The 201 response includes id, base (S), key and private_url. The public page S and GET S/info describe the enabled sandbox. The operator API uses Authorization: Bearer <key> at $ORIGIN/api/sandboxes/<id>.
+
+- GET returns settings, public keys and discovery documents. GET $ORIGIN/api/sandboxes/<id>/activity returns redacted events across the sandbox.
+- PUT accepts changed fields as JSON. Connection changes reset sessions and signed links. Changes to the name or public instructions preserve them. Registrations and diagnostics survive edits.
+- PUT {"enabled":false} disables testing. PUT {"enabled":true} restores it once required origins are configured.
+- DELETE permanently removes the setup. Connectathon listings are maintained separately.
+
+## Check the configuration you publish
+
+GET the public SMART document from your FHIR base. POST application/json with the operator bearer to $ORIGIN/api/sandboxes/<id>/check-discovery. Set role to clinical or imaging and document to the JSON object you retrieved.
+
+    {"role":"clinical","document":{}}
+
+An empty document shows the required fields. The response includes url, matches and mismatches. The comparison covers issuer, advertised endpoints, imaging capability and patient reference bases. It uses the supplied document, so test public reachability and browser CORS separately. This comparison also works for a disabled draft.
+
+For a configured archive POST {} to $ORIGIN/api/sandboxes/<id>/check-archive with the same operator bearer. The server fetches metadata and reports series and instance counts. Check retrieval through the app separately.

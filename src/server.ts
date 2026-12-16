@@ -1,3 +1,5 @@
+import { timingSafeEqual, createHash } from "node:crypto";
+import { checkDiscovery } from "./check-discovery";
 import { brandIcon } from "./brand";
 import { clientTypes, externalDocument } from "./discovery";
 import { inventory } from "./archive";
@@ -28,6 +30,7 @@ import {
   openDiagnostics,
   bindDiagnostics,
   operatorActivity,
+  adminActivity,
 } from "./diagnostics";
 import { clinical } from "./clinical";
 import { imaging, summary } from "./imaging";
@@ -101,6 +104,17 @@ function details(base: string, s: Settings) {
     mode,
     base,
     clinicalBase,
+    sampleAuthorization: s.issuer ? undefined : base + "/authorize",
+    artPatient: s.artPatient,
+    artStudies: s.artPatient ? summary(false, c.topology, true) : undefined,
+    artSearch: s.artPatient
+      ? imagingBase +
+        "/ImagingStudy?" +
+        new URLSearchParams({
+          patient: clinicalBase + "/Patient/" + s.artPatient,
+          _include: "ImagingStudy:endpoint",
+        })
+      : undefined,
     patient,
     empty,
     imagingBase,
@@ -166,27 +180,88 @@ async function metadata(c: Config, s: Settings, target: string) {
 }
 function guide(base: string, s: Settings) {
   const d = details(base, s);
-  return `# ${s.name} • SMART Imaging test sandbox
-
-Public setup: ${base}
-Clinical FHIR base: ${d.clinicalBase}
-Discovery: ${d.clinicalBase}/.well-known/smart-configuration
-Imaging FHIR base: ${d.imagingBase}
-Registration: ${d.registration || d.registrationGuide || "ask the authorization server operator"}
-Sample patient with studies: ${s.patient}.
-Expected: ${d.studies.length ? JSON.stringify(d.studies) : s.expected || "confirm with the imaging team"}.
-
-Available app types: ${clientTypes(s).join(", ")}. ${s.userApps !== "none" ? "For user access request launch/patient patient/ImagingStudy.rs with PKCE S256." : ""} ${!s.issuer || s.systemClient ? "For backend access use a registered public key and system/ImagingStudy.rs." : ""} Follow the sandbox's discovery metadata.
-Search for ${s.patient} with GET ${d.search}${s.empty && s.userApps !== "none" ? `\nOptional empty-result test: authorize as ${s.empty} and GET ${d.emptySearch}` : ""}\n${d.secondaryBase ? "\nAlso GET " + d.secondaryBase + "/ImagingStudy?patient=ris-987&_include=ImagingStudy:endpoint. The sample guardian sees only the primary CT." : ""}
-Resolve the dicom-wado-rs Endpoint and preserve the entire base path. Use the same grant to retrieve images from trusted servers. Sample data only. Never publish tokens, private keys or operator links.
-See ${new URL(base).origin}/llms.txt for API examples.
-`;
+  const origin = new URL(base).origin;
+  const summary = (items: typeof d.studies) =>
+    items
+      .map((i) => i.description + " (" + i.instances + " images)")
+      .join(", ");
+  const lines = [
+    "# SMART Imaging sandbox",
+    "",
+    "Open " + base + " or GET " + base + "/info for the JSON inventory.",
+    "Start discovery at " + d.clinicalBase + "/.well-known/smart-configuration",
+    "Registration — " +
+      (d.registration ||
+        d.registrationGuide ||
+        "ask the authorization server operator"),
+    "Client modes — " + d.clientTypes.join(", "),
+    "",
+    "## Try a request",
+    "",
+    ...(s.userApps !== "none"
+      ? [
+          "For user access request launch/patient patient/ImagingStudy.rs with PKCE S256.",
+          ...(d.sampleAuthorization
+            ? [
+                "For the synthetic account picker send Accept: application/json on the authorization GET.",
+              ]
+            : ["Follow the external issuer’s sign-in flow."]),
+        ]
+      : []),
+    ...(!s.issuer || s.systemClient
+      ? [
+          "For Backend Services register a public key and request system/ImagingStudy.rs.",
+        ]
+      : []),
+    "Use the patient binding for each imaging endpoint. These example searches require the matching bearer.",
+    "",
+    "- " +
+      s.patient +
+      " — " +
+      (summary(d.studies) ||
+        s.expected ||
+        "confirm the expected results with the server team"),
+    "  GET " + d.search,
+    ...(d.secondaryBase
+      ? [
+          "  GET " +
+            d.secondaryBase +
+            "/ImagingStudy?patient=ris-987&_include=ImagingStudy:endpoint",
+        ]
+      : []),
+    ...(d.artStudies
+      ? [
+          "- " + d.artPatient + " — " + summary(d.artStudies),
+          "  GET " + d.artSearch,
+        ]
+      : []),
+    ...(s.empty && s.userApps !== "none"
+      ? [
+          "- " +
+            s.empty +
+            " — optional empty-result test with patient authorization",
+          "  GET " + d.emptySearch,
+        ]
+      : []),
+    "",
+    "Resolve the dicom-wado-rs Endpoint for each study. Preserve its full address when appending the study, series or instance path.",
+    "See " +
+      origin +
+      "/guides/client.txt for HTTP examples and " +
+      origin +
+      "/llms.txt for other tasks.",
+  ];
+  return lines.join("\n") + "\n";
 }
 export function start(
   port = 4210,
   path = process.env.DB_PATH || ".local/sandboxes.sqlite",
 ) {
   const publicOrigin = process.env.PUBLIC_ORIGIN;
+  const hash = (s: string) => createHash("sha256").update(s).digest();
+  const adminHash = process.env.ADMIN_TOKEN?.trim()
+    ? hash(process.env.ADMIN_TOKEN.trim())
+    : null;
   if (
     publicOrigin &&
     (new URL(publicOrigin).origin !== publicOrigin ||
@@ -201,11 +276,28 @@ export function start(
       p = u.pathname;
     if (u.origin !== origin)
       return error("Use " + origin + " to access this local server.", 421);
+    if (p === "/admin" || p === "/api/admin/activity") {
+      if (!adminHash) return error("Not found.", 404);
+      if (req.method !== "GET") return error("Use GET.", 405);
+      if (p === "/admin") return page();
+      if (req.headers.has("origin") && req.headers.get("origin") !== origin)
+        return error("Use the local console", 403);
+      const supplied = req.headers
+        .get("authorization")
+        ?.match(/^Bearer (\S+)$/i)?.[1];
+      if (!supplied || !timingSafeEqual(hash(supplied), adminHash))
+        return error("Organizer access required.", 401);
+      return adminActivity(origin, u.searchParams);
+    }
     if (req.method === "OPTIONS") return new Response(null, { status: 204 });
     if (["GET", "HEAD"].includes(req.method)) {
       if (p === "/icon.svg")
         return new Response(brandIcon, {
           headers: { "Content-Type": "image/svg+xml" },
+        });
+      if (p === "/examples/imaging-check.mjs")
+        return new Response(Bun.file(join(publicDir, p)), {
+          headers: { "Content-Type": "text/javascript; charset=utf-8" },
         });
       if (p.startsWith("/examples/")) return example(p);
       if (["/server-setup", "/setup/"].includes(p))
@@ -226,14 +318,34 @@ export function start(
         ].includes(p)
       )
         return new Response(Bun.file(join(publicDir, p)));
-      if (p === "/llms.txt")
-        return new Response(
-          (await Bun.file(join(publicDir, p)).text()).replaceAll(
-            "$ORIGIN",
-            origin,
+      if (
+        p === "/llms.txt" ||
+        p === "/llms-full.txt" ||
+        p.startsWith("/guides/")
+      ) {
+        const index = await Bun.file(join(publicDir, "llms.txt")).text();
+        const paths = [
+          ...new Set(
+            Array.from(
+              index.matchAll(/\$ORIGIN(\/guides\/[a-z-]+\.txt)/g),
+              (m) => m[1],
+            ),
           ),
-          { headers: { "content-type": "text/plain;charset=utf-8" } },
-        );
+        ];
+        const read = (path: string) => Bun.file(join(publicDir, path)).text();
+        const content =
+          p === "/llms.txt"
+            ? index
+            : p === "/llms-full.txt"
+              ? [index, ...(await Promise.all(paths.map(read)))].join("\n")
+              : paths.includes(p)
+                ? await read(p)
+                : null;
+        if (!content) return error("Unknown guide. See /llms.txt.", 404);
+        return new Response(content.replaceAll("$ORIGIN", origin), {
+          headers: { "Content-Type": "text/plain; charset=utf-8" },
+        });
+      }
       if (p === "/viewer.js" || p === "/app.js") return script(p.slice(1, -3));
       if (p === "/build-an-app") return Response.redirect(origin + "/s/demo");
       if (p === "/build-a-server") return Response.redirect(origin + "/client");
@@ -250,6 +362,19 @@ export function start(
       const raw = write ? await req.json().catch(() => null) : null;
       if (write && (!raw || typeof raw !== "object" || Array.isArray(raw)))
         return error("Provide a JSON object.");
+      if (p === "/api/presets" && req.method === "GET")
+        return json(
+          [...store.presets()].map((id) => {
+            const base = origin + "/s/" + id;
+            return {
+              id,
+              base,
+              info: base + "/info",
+              guide: base + "/llms.txt",
+              clinicalBase: base + "/fhir",
+            };
+          }),
+        );
       if (p === "/api/discover" && req.method === "POST") {
         try {
           return json(await discover(raw.clinicalBase, origin));
@@ -280,22 +405,38 @@ export function start(
           { status: 201 },
         );
       }
-      const activity = p.endsWith("/activity");
-      const checkArchive = p.endsWith("/check-archive");
-      const id = (
-        activity
-          ? p.slice(0, -9)
-          : checkArchive
-            ? p.slice(0, -"/check-archive".length)
-            : p
-      ).match(/^\/api\/sandboxes\/([\w-]+)$/)?.[1];
-      if (!id) return error("Unknown API path.", 404);
+      const route = p.match(
+        /^\/api\/sandboxes\/([\w-]+)(?:\/(activity|check-archive|check-discovery))?$/,
+      );
+      if (!route) return error("Unknown API path.", 404);
+      const [, id, action] = route;
       const key = req.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
       if (!key || !store.owns(id, key))
         return error("Use the private management link for this sandbox.", 403);
       const current = store.get(id)!;
       const base = origin + "/s/" + id;
-      if (checkArchive) {
+      if (action === "check-discovery") {
+        if (req.method !== "POST") return error("Use POST", 405);
+        const { role, document } = raw;
+        if (role !== "clinical" && role !== "imaging")
+          return error("Choose clinical or imaging.");
+        if (
+          !document ||
+          typeof document !== "object" ||
+          Array.isArray(document)
+        )
+          return error("Supply the published SMART configuration as document.");
+        const c = config(base, current);
+        const url = role === "clinical" ? c.patientBase! : c.imagingBase;
+        const expected = await (await metadata(c, current, url)).json();
+        const mismatches = checkDiscovery(expected, document);
+        return json({
+          url: url + "/.well-known/smart-configuration",
+          matches: mismatches.length === 0,
+          mismatches,
+        });
+      }
+      if (action === "check-archive") {
         if (req.method !== "POST") return error("Use POST", 405);
         if (!current.archive)
           return error("This sandbox does not connect to an archive.");
@@ -340,7 +481,7 @@ export function start(
           );
         }
       }
-      if (activity)
+      if (action === "activity")
         return req.method === "GET"
           ? operatorActivity(base)
           : error("Use GET", 405);
@@ -386,6 +527,17 @@ export function start(
       return error("Sandbox unavailable.", 404);
     }
     const base = origin + "/s/" + id;
+    const started = performance.now();
+    const anonymous = (response: Response) => {
+      record(base, "", {
+        method: req.method,
+        path: suffix,
+        status: response.status,
+        ms: performance.now() - started,
+        requestId: req.headers.get("X-Request-ID")!,
+      });
+      return response;
+    };
     const c = config(base, s);
     if (req.method === "GET") {
       if (!suffix || suffix === "/") return page();
@@ -414,8 +566,8 @@ export function start(
         (endpoint === c.patientBase && s.clinicalBase) ||
         (endpoint === c.imagingBase && s.imagingBase)
       )
-        return error("Use the external service.", 404);
-      return metadata(c, s, endpoint);
+        return anonymous(error("Use the external service.", 404));
+      return anonymous(await metadata(c, s, endpoint));
     }
     const isClinical =
       /^\/fhir\/(Patient|DiagnosticReport|RelatedPerson)(\/|$)/.test(suffix);
@@ -432,7 +584,7 @@ export function start(
         (isClinical && s.clinicalBase) ||
         (!isClinical && s.imagingBase)
       )
-        return error("Use the advertised endpoint.", 404);
+        return anonymous(error("Use the advertised endpoint.", 404));
       const start = performance.now();
       const target: Config =
         !isClinical && (ris || s.topology === "independent")
@@ -480,7 +632,8 @@ export function start(
       }
       const condition = response.headers.get("X-Test-Condition") || undefined;
       if (!reason) {
-        if (condition) reason = "Test condition applied.";
+        if (condition && !(response.ok && suffix.endsWith("/ImagingStudy")))
+          reason = "Test condition applied.";
         else if (response.status === 401)
           reason =
             "Missing, expired or unrecognized grant. Obtain a fresh token and check its audience.";
@@ -521,12 +674,30 @@ export function start(
       });
       return response;
     }
-    if (s.mode === "external-authorization")
-      return error(
+    if (s.mode === "external-authorization") {
+      const response = error(
         "Use the configured clinical FHIR base for authorization.",
         404,
       );
-    return auth(req, c);
+      return [
+        "/authorize",
+        "/token",
+        "/register",
+        "/.well-known/openid-configuration",
+      ].includes(suffix)
+        ? anonymous(response)
+        : response;
+    }
+    const response = await auth(req, c);
+    // Successful user grants, token issuance and cancellations have attributed events in auth().
+    if (
+      suffix === "/register" ||
+      suffix === "/.well-known/openid-configuration" ||
+      (suffix === "/authorize" && response.status !== 303) ||
+      (suffix === "/token" && !response.ok)
+    )
+      return anonymous(response);
+    return response;
   };
   const server: Bun.Server<undefined> = Bun.serve({
     hostname: "127.0.0.1",

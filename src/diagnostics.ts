@@ -1,4 +1,11 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import {
+  identity,
+  installMetrics,
+  pruneMetrics,
+  measure,
+  snapshot,
+} from "./metrics";
 import { Database } from "bun:sqlite";
 
 export type Registration = {
@@ -39,6 +46,8 @@ function database(path: string) {
   db.query("DELETE FROM developer_events WHERE at < ?").run(
     Date.now() - 48 * 3600000,
   );
+  installMetrics(db);
+  pruneMetrics(db);
   return db;
 }
 const fallback = database(":memory:");
@@ -58,7 +67,13 @@ export function onClientRevoke(
 }
 export function openDiagnostics(path: string): () => void {
   const db = database(path);
+  const timer = setInterval(() => {
+    prune(db);
+    pruneMetrics(db);
+  }, 60000);
+  timer.unref();
   const close = () => {
+    clearInterval(timer);
     for (const [origin, value] of owners)
       if (value === db) {
         for (const fn of resetters) fn(origin);
@@ -144,7 +159,7 @@ export function consume(
   })();
 }
 const routes = new Set(
-  "authorize token register revoke revoke-all fhir imaging ris clinical secondary alternate Patient RelatedPerson DiagnosticReport ImagingStudy Endpoint wado studies series instances metadata frames rendered _search".split(
+  ".well-known smart-configuration openid-configuration authorize token register revoke revoke-all fhir imaging ris clinical secondary alternate Patient RelatedPerson DiagnosticReport ImagingStudy Endpoint wado studies series instances metadata frames rendered _search".split(
     " ",
   ),
 );
@@ -204,6 +219,7 @@ const trustedReasons = new Set([
   "Patient mapping failed",
   "Policy denied access",
   "Archive retrieval failed",
+  "Authorization declined",
   "Authorization denied by test condition",
   "Short-lived token",
   "Search-only grant",
@@ -239,17 +255,32 @@ function prune(db: Database) {
     Date.now() - 48 * 3600000,
   );
 }
-export function record(base: string, client: string, event: Event): void {
+export function adminActivity(origin: string, params: URLSearchParams) {
+  const minutes = Number(params.get("minutes") ?? 15);
+  if (![15, 60, 1440, 2880].includes(minutes))
+    return json({ error: "invalid_window" }, 400);
+  return json(snapshot(storage(origin), origin, minutes, params));
+}
+export function record(
+  base: string,
+  client: string,
+  event: Event,
+  delivery: "both" | "detail" | "metrics" = "both",
+  now = Date.now(),
+): void {
   const db = storage(base);
-  if (
-    client &&
-    !db
-      .query("SELECT 1 FROM developer_clients WHERE base=? AND client=?")
-      .get(base, client)
-  )
-    return;
-  const now = Date.now();
+  const row =
+    client && client !== "viewer"
+      ? (db
+          .query(
+            "SELECT registration FROM developer_clients WHERE base=? AND client=?",
+          )
+          .get(base, client) as { registration: string } | null)
+      : null;
+  if (client && client !== "viewer" && !row) return;
+  const registration = row ? JSON.parse(row.registration) : undefined;
   const value = {
+    ...identity(base, client, registration),
     requestId: safeId(event.requestId) ?? randomUUID(),
     ...(safeId(event.grantId) ? { grantId: event.grantId } : {}),
     at: new Date(now).toISOString(),
@@ -289,6 +320,8 @@ export function record(base: string, client: string, event: Event): void {
       : {}),
   };
   db.transaction(() => {
+    if (delivery !== "detail") measure(db, base, client, registration, value);
+    if (delivery === "metrics") return;
     prune(db);
     db.query(
       "INSERT INTO developer_events(base,client,at,event) VALUES(?,?,?,?)",
@@ -368,6 +401,12 @@ export async function diagnostics(
     return json({
       client_id: row.client,
       registration: JSON.parse(row.registration),
+      ...(row.expires > Date.now()
+        ? {
+            conditions: JSON.parse(row.conditions),
+            expiresAt: new Date(row.expires).toISOString(),
+          }
+        : { conditions: {} }),
       events: events(db, base, row.client),
     });
   }

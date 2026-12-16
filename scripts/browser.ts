@@ -103,7 +103,8 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
     ]);
   const url = new URL("/client", origin);
   url.search = new URLSearchParams({
-    iss: origin + "/s/" + id + "/fhir",
+    iss: origin + "/s/" + (id === "art" ? "demo" : id) + "/fhir",
+    ...(id === "art" && mode === "backend" ? { patient: "art-example" } : {}),
     client_id: "viewer",
     mode: guardian ? "patient" : mode,
   }).toString();
@@ -123,7 +124,9 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
   if (mode !== "backend") {
     const choice = guardian
       ? 'button[data-patient="sam-guardian"]'
-      : 'button[data-patient="sam-example"]';
+      : id === "art"
+        ? 'button[data-patient="art-example"]'
+        : 'button[data-patient="sam-example"]';
     await ready(page, choice);
     if (phone) {
       assert.equal(
@@ -151,9 +154,34 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
     await page.waitForSelector(".clinical-report");
     assert.match(
       await page.$eval(".clinical-report", (e) => e.textContent!),
-      /SYNSAM2024/,
+      id === "art" ? /ARTCT05/ : /SYNSAM2024/,
     );
   } else assert.equal((await page.$$(".clinical-report")).length, 0);
+  if (id === "art" && mode === "patient") {
+    for (const [index, count] of [
+      [0, 96],
+      [1, 128],
+      [2, 3],
+      [3, 192],
+    ]) {
+      if (index) await page.select("#study", String(index));
+      await page.waitForFunction(
+        (n) => document.querySelectorAll("#frame option").length === n,
+        {},
+        count,
+      );
+      await rendered(page);
+    }
+    assert(
+      await page.$eval("#image", (e) => {
+        const image = e as HTMLCanvasElement;
+        const data = image
+          .getContext("2d")!
+          .getImageData(0, 0, image.width, image.height).data;
+        return data.some((v, i) => i % 4 === 0 && v !== data[i + 1]);
+      }),
+    );
+  }
   if (phone) {
     assert.equal(
       await page.evaluate(() => document.documentElement.dataset.theme),
@@ -316,7 +344,7 @@ try {
         await other.stop();
       }
     }
-    for (const id of ["demo", "unified", "independent", "mixed"]) {
+    for (const id of ["art", "demo", "unified", "independent", "mixed"]) {
       for (const mode of id === "mixed"
         ? ["patient", "confidential", "backend", "guardian"]
         : ["patient", "confidential", "backend"]) {

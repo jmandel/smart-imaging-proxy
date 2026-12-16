@@ -1,0 +1,48 @@
+# Check an implementation
+
+## Follow the sample requests
+
+The [client source]($ORIGIN/examples/imaging-check.mjs) doubles as API documentation. Read the numbered functions in order or jump to patientFor() to compare patient references across services. Each step shows how to construct a request or interpret its response. The [client guide]($ORIGIN/guides/client.txt) covers additional scopes, reports and external issuers.
+
+## Run the same client
+
+Download this single file into any directory. It uses only built-in APIs. Use Node 22+ or substitute bun for node.
+
+    curl -fsS $ORIGIN/examples/imaging-check.mjs -o imaging-check.mjs
+    node imaging-check.mjs --base $ORIGIN/s/demo --mode patient
+    node imaging-check.mjs --base $ORIGIN/s/demo --mode confidential
+    node imaging-check.mjs --base $ORIGIN/s/demo --mode patient --patient robin-example
+    node imaging-check.mjs --base $ORIGIN/s/demo --mode backend --patient art-example
+    node imaging-check.mjs --base $ORIGIN/s/mixed --mode backend
+
+Each run registers a new temporary client, uses the selected grant, checks study, series and instance retrieval for the first match at each imaging base, prints a JSON summary and attempts to delete the temporary client. An authorized empty search skips retrieval. Errors identify the failed step. The script is for the hosted reference presets and loopback testing. For other servers use [the browser client]($ORIGIN/guides/browser.txt).
+
+## Choose sample data
+
+GET $ORIGIN/api/presets lists built-in environments. For any public setup S, GET S/info gives the clinical base, sample IDs, supported clientTypes and registration details. Check the optional fields before choosing an account.
+
+- sam-example has chest CT, brain MRI and two chest X-rays.
+- art-example in the shared demo has geometric test patterns. Expect 96 CT slices, paired 64-slice T1 and T2 series, three X-ray projections and 192 single-frame RGB Secondary Capture objects. Use artSearch with Art’s grant or the approved demo backend.
+- robin-example returns an empty search with a patient grant.
+- sam-guardian requires openid fhirUser. The actor is a RelatedPerson and the patient remains Sam. Only the CT is released.
+
+## Patient references by server layout
+
+Use /s/{id} as S. Register separately per example. C = S/fhir in each built-in example. The clinical patient is sam-example.
+
+- demo: I = S/imaging/fhir, patient = C/Patient/sam-example (absolute).
+- unified: I = C, patient = sam-example.
+- independent: I = S/imaging/fhir, patient = ris-987. The imaging server has its own namespace.
+- mixed: query the demo pattern under this S, then I = S/ris/imaging/fhir with ris-987. Sam and the approved backend get CT and MRI from the primary, then chest CR from the second. The guardian gets only CT on the primary and zero matches on the second. Use the credentials for this preset throughout.
+
+For demo, unified and independent, expect four matches for Sam or the approved backend. The CT has 31 axial and 11 coronal instances, the MRI has 21 T1 and 21 T2 instances, and the two PA radiographs show a right pleural effusion and subsequent resolution. The guardian sees only CT. Operator-created setups can supply a different inventory.
+
+Try exchanging an ID between namespaces. Expect 403. Robin has no studies and maps to ris-empty on the independent server. An authorized empty search returns 200 with total 0. Requesting an image without a bearer returns 401, even with the complete address. A changed prefix, patient, client, actor or study is refused. A newly issued bearer with the same effective grant can use the original prefix until expiry.
+
+## Exercises for an agent or developer
+
+1. Public app, signed app and Backend Services. Use S = $ORIGIN/s/demo. Register a public app, obtain a Sam grant and check the discovery, token, study and image steps in $ORIGIN/guides/client.txt. Confirm 4 studies, 6 series and 86 objects in total. Retrieve the first CT series and one instance. Repeat with a fresh confidential client, including both its assertion and verifier. Repeat with a Backend Services registration and no user redirect. Use C/Patient/robin-example with the service grant and expect 403. With a Robin patient grant expect HTTP 200 and zero results.
+2. Clinical linkage and multiple endpoints. Use S = $ORIGIN/s/mixed. Request openid fhirUser launch/patient patient/Patient.r patient/RelatedPerson.r patient/DiagnosticReport.rs patient/ImagingStudy.rs. Select sam-guardian. Verify fhirUser identifies C/RelatedPerson/sam-guardian while patient is sam-example. Read the relationship, patient and report. Search each endpoint with its own binding. Resolve the report UID to the primary CT and confirm zero studies at the independent endpoint. Repeat as Sam to see CT and MRI plus two chest X-rays from the second server.
+3. Recovery without disrupting other clients. Use two fresh registrations A and B against demo. With A's developer key PUT S/conditions with {"search":{"effect":"503","times":1}}. Submit the valid Sam search under B and expect 200. Under A expect 503 with X-Test-Condition: search.503. Wait three seconds, retry under A and expect 200. Check A's private activity for both requests. PUT {"search":{"effect":"page","times":1},"retrieval":{"effect":"partial","times":1}}. Follow next links to collect all four matches. Retrieve the CT study and expect HTTP 206 with 41 complete parts. Repeat the request and expect 200 with all 42. DELETE S/conditions. POST S/revoke-all with A’s developer key and verify A needs a new token while B still works.
+4. Bring one component. Agree on origins, sample patient, service keys and expected study with the operator. Create the setup once, then use its operator settings to finish trust configuration. Check discovery from the public clinical base. If imaging discovery is missing, inspect capabilities and associated_endpoints, correct the advertised imaging base or metadata and retry using the same setup. Confirm a permitted retrieval and a denied request with a wrong patient. For an archive, compare the returned UID with the configured UID.
+5. Exercise an existing sandbox. Give the reference client the outside clinical URL, register its displayed metadata, obtain a grant, search and retrieve. Compare the redacted request steps with the advertised Endpoint address. On a controlled fixture, try omitting its path prefix from an otherwise authorized retrieval. Expect rejection. Restore the entire prefix and repeat. Record which step changed and the HTTP outcome.

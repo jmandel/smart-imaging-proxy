@@ -1,0 +1,27 @@
+[
+  {
+    "depth": 30,
+    "labels": [
+      "Fault lines / Density"
+    ]
+  },
+  {
+    "depth": 31,
+    "labels": [
+      "Soft union / T1",
+      "Soft union / T2"
+    ]
+  },
+  {
+    "depth": 0,
+    "labels": [
+      "Counterpoint / Projection"
+    ]
+  },
+  {
+    "depth": 148,
+    "labels": [
+      "Braided light / Color"
+    ]
+  }
+]

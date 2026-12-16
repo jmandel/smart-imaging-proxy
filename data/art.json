@@ -1,0 +1,97 @@
+[
+  {
+    "id": "art-example-ct-05",
+    "description": "CT · Fault lines",
+    "accession": "ARTCT05",
+    "studyDate": "2026-07-01",
+    "studyTime": "12:00:00",
+    "site": "Section Studies",
+    "report": {
+      "reason": "Test DICOM retrieval with synthetic geometry.",
+      "findings": "Watch the blocks change height across 96 angled sections.",
+      "impression": "Synthetic test pattern. Watch the blocks change height across 96 angled sections."
+    },
+    "series": [
+      {
+        "number": 1,
+        "modality": "CT",
+        "sopClass": "1.2.840.10008.5.1.4.1.1.2",
+        "description": "Fault lines / Density",
+        "instances": 96
+      }
+    ]
+  },
+  {
+    "id": "art-example-mr-02",
+    "description": "MR · Soft union",
+    "accession": "ARTMR02",
+    "studyDate": "2026-07-02",
+    "studyTime": "12:00:00",
+    "site": "Section Studies",
+    "report": {
+      "reason": "Test DICOM retrieval with synthetic geometry.",
+      "findings": "Switch between T1 and T2 at the same slice. The contours match and the signal changes.",
+      "impression": "Synthetic test pattern. Switch between T1 and T2 at the same slice. The contours match and the signal changes."
+    },
+    "series": [
+      {
+        "number": 1,
+        "modality": "MR",
+        "sopClass": "1.2.840.10008.5.1.4.1.1.4",
+        "description": "Soft union / T1",
+        "instances": 64
+      },
+      {
+        "number": 2,
+        "modality": "MR",
+        "sopClass": "1.2.840.10008.5.1.4.1.1.4",
+        "description": "Soft union / T2",
+        "instances": 64
+      }
+    ]
+  },
+  {
+    "id": "art-example-xr-01",
+    "description": "XR · Counterpoint",
+    "accession": "ARTXR01",
+    "studyDate": "2026-07-03",
+    "studyTime": "12:00:00",
+    "site": "Section Studies",
+    "report": {
+      "reason": "Test DICOM retrieval with synthetic geometry.",
+      "findings": "Compare three projections of the same woven rods.",
+      "impression": "Synthetic test pattern. Compare three projections of the same woven rods."
+    },
+    "series": [
+      {
+        "number": 1,
+        "modality": "CR",
+        "sopClass": "1.2.840.10008.5.1.4.1.1.1",
+        "description": "Counterpoint / Projection",
+        "instances": 3
+      }
+    ]
+  },
+  {
+    "id": "art-example-rgb-01",
+    "description": "RGB · Braided light",
+    "accession": "ARTRGB01",
+    "studyDate": "2026-07-04",
+    "studyTime": "12:00:00",
+    "site": "Section Studies",
+    "report": {
+      "reason": "Test DICOM retrieval with synthetic geometry.",
+      "findings": "Scroll through the rotating strands. The stack contains 192 full-color sections.",
+      "impression": "Synthetic test pattern. Scroll through the rotating strands. The stack contains 192 full-color sections."
+    },
+    "series": [
+      {
+        "number": 1,
+        "modality": "OT",
+        "sopClass": "1.2.840.10008.5.1.4.1.1.7",
+        "description": "Braided light / Color",
+        "instances": 192
+      }
+    ]
+  }
+]

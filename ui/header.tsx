@@ -15,8 +15,10 @@ export function Header() {
       : path;
   useEffect(() => {
     document.title =
-      (routes.find(([url]) => url === active)?.[1] || "Reference environment") +
-      " · SMART Imaging";
+      (path === "/admin"
+        ? "Sandbox activity"
+        : routes.find(([url]) => url === active)?.[1] ||
+          "Reference environment") + " · SMART Imaging";
   }, [active]);
   return (
     <header id="top" className="wrap">
@@ -35,7 +37,7 @@ export function Header() {
         ))}
       </nav>
       <div className="header-tools">
-        <Saved />
+        {path !== "/admin" && <Saved />}
         <select
           data-appearance=""
           aria-label="Color theme"
@@ -51,7 +53,14 @@ export function Header() {
   );
 }
 import { useRef, useState } from "react";
-import { entries, handoff, privateLink, save, type Entry } from "./saved";
+import {
+  activityURL,
+  entries,
+  handoff,
+  privateLink,
+  save,
+  type Entry,
+} from "./saved";
 function Saved() {
   const modal = useRef<HTMLDialogElement>(null);
   const [open, toggle] = useState(false);
@@ -183,6 +192,20 @@ function Saved() {
                   </a>
                 </h3>
                 {e.kind === "client" && <code>{e.id}</code>}
+                <div className="row">
+                  <a
+                    href={activityURL(privateLink(e))}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    View activity ↗
+                  </a>
+                  <span>
+                    {e.kind === "client"
+                      ? "This app only"
+                      : "All apps in this sandbox"}
+                  </span>
+                </div>
                 <div className="row">
                   <button onClick={() => copy([e])}>Copy for agent</button>
                   <button

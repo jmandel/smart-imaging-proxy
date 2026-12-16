@@ -786,3 +786,14 @@ main details:not(.trace, .call) > summary {
     width: 100%;
   }
 }
+@media (max-width: 580px) {
+  .account-page button[data-patient] {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.15rem;
+    padding: 0.8rem 1rem;
+  }
+  .account-page button[data-patient] span {
+    font-size: 0.9rem;
+  }
+}

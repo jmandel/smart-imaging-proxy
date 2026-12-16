@@ -1,4 +1,5 @@
-import { SlicePrint } from "./art";
+import { Routes } from "./routes";
+import { RoleMark, SlicePrint } from "./art";
 export const roles = [
   "external-authorization",
   "external-ehr",
@@ -13,8 +14,10 @@ export function modeFor(picked: string[]) {
 export function Selector({
   picked,
   change,
+  same,
 }: {
   picked: string[];
+  same: boolean;
   change: (roles: string[]) => void;
 }) {
   const mode = modeFor(picked);
@@ -27,30 +30,47 @@ export function Selector({
           Select the roles your team provides. One server can fill several
           roles.
         </p>
-        <div className="role-options">
-          {roles.map((role, i) => {
-            const implied = role === "archive" && imaging;
-            const selected = implied || picked.includes(role);
-            return (
-              <button
-                type="button"
-                key={role}
-                aria-pressed={selected}
-                disabled={implied}
-                aria-describedby={implied ? "dicomweb-note" : undefined}
-                onClick={() =>
-                  change(
-                    selected
-                      ? picked.filter((r) => r !== role)
-                      : [...picked, role],
-                  )
-                }
-              >
-                <span className="role-box" aria-hidden="true">
-                  {selected ? "✓" : ""}
-                </span>
-                <span>
-                  {names[i]}
+        <div className="service-tree">
+          <div className="role-options">
+            {roles.map((role, i) => {
+              const implied = role === "archive" && imaging;
+              const selected = implied || picked.includes(role);
+              return (
+                <button
+                  type="button"
+                  key={role}
+                  aria-pressed={selected}
+                  disabled={implied}
+                  aria-describedby={implied ? "dicomweb-note" : undefined}
+                  onClick={() =>
+                    change(
+                      selected
+                        ? picked.filter((r) => r !== role)
+                        : [...picked, role],
+                    )
+                  }
+                >
+                  <RoleMark index={i} />
+                  <span className="role-label">
+                    {names[i]}
+                    <span>
+                      {
+                        [
+                          "Issue access tokens",
+                          "Publish SMART discovery",
+                          "Find studies and link to images",
+                          imaging
+                            ? "Serve images at the linked URL"
+                            : archive
+                              ? "Supply images to reference imaging"
+                              : "Serve DICOM images",
+                        ][i]
+                      }
+                    </span>
+                  </span>
+                  <span className="role-box" aria-hidden="true">
+                    {selected ? "✓" : ""}
+                  </span>
                   <em>
                     {implied
                       ? "Via Imaging FHIR"
@@ -58,10 +78,10 @@ export function Selector({
                         ? "Your team"
                         : "Reference"}
                   </em>
-                </span>
-              </button>
-            );
-          })}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
       <div className="owners" aria-live="polite">
@@ -72,51 +92,39 @@ export function Selector({
               ? "How the services connect"
               : "Start with the shared sandbox"}
         </h3>
-        {!mode ? (
+        <Routes {...{ auth, ehr, imaging, archive, same }} />
+        <p>
+          {mode === "client"
+            ? "Start at your clinical FHIR base and register the reference client with your authorization server."
+            : !mode
+              ? "Choose the roles you provide to see which requests will reach you."
+              : auth
+                ? "Register " +
+                  (ehr
+                    ? "our imaging service"
+                    : imaging
+                      ? "our clinical service"
+                      : "our FHIR services") +
+                  " with your authorization server to check app tokens."
+                : ehr || imaging
+                  ? "Your FHIR " +
+                    (ehr && imaging && !same
+                      ? "services check"
+                      : "service checks") +
+                    " app tokens with our authorization server."
+                  : null}
+        </p>
+        {imaging ? (
           <p>
-            Choose a service to connect above, or try the reference setup with a
-            sample patient.
+            Apps retrieve images directly from the DICOMweb links you publish in
+            ImagingStudy.
           </p>
-        ) : mode === "client" ? (
+        ) : archive ? (
           <p>
-            Use your clinical FHIR base to start the reference client. Publish
-            SMART discovery there, register the client with your issuer and try
-            a study search against your imaging service.
+            Our gateway checks the app’s token and fetches images from your
+            archive using the access you configure below.
           </p>
-        ) : (
-          <ul className="connections">
-            <li>
-              {ehr ? "Your clinical server" : "Our clinical server"} publishes
-              the addresses of {auth ? "your" : "our"} issuer and{" "}
-              {imaging ? "your" : "our"} imaging service.
-            </li>
-            {auth ? (
-              <li>
-                Register{" "}
-                {ehr
-                  ? "our imaging server"
-                  : imaging
-                    ? "our clinical server"
-                    : "our FHIR services"}{" "}
-                with your issuer to check app tokens.
-              </li>
-            ) : (
-              (ehr || imaging) && (
-                <li>
-                  Register your service keys with our issuer to check app
-                  tokens.
-                </li>
-              )
-            )}
-            <li>
-              {imaging
-                ? "Your imaging service provides DICOMweb retrieval."
-                : archive
-                  ? "Our imaging service fetches one study from your archive."
-                  : "Our imaging service supplies synthetic CT, MRI and X-ray studies."}
-            </li>
-          </ul>
-        )}
+        ) : null}
         {!mode ? (
           <a className="primary" href="/s/demo">
             Use the shared sandbox →
@@ -129,9 +137,8 @@ export function Selector({
       </div>
       {imaging && (
         <p className="picker-note" id="dicomweb-note">
-          Each study from your Imaging FHIR server must link to a working
-          DICOMweb endpoint. To connect an archive to our imaging server
-          instead, deselect Imaging FHIR.
+          Your imaging service supplies the DICOMweb links. To supply only the
+          archive, clear Imaging FHIR and select DICOMweb.
         </p>
       )}
     </section>

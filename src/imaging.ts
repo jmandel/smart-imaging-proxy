@@ -1,6 +1,9 @@
 import { consume } from "./diagnostics";
 import { studyContext, validContext } from "./context";
 import { inventory, objectsFromArchive } from "./archive";
+import art from "../data/art.json";
+import { readFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
 import studies from "../data/studies.json";
 import {
   syntheticInstance,
@@ -15,7 +18,8 @@ const chest = studies.find(
   (s) => s.id === "syn-sam-chest-xr-2021",
 ) as SyntheticStudy;
 export const deniedUid = syntheticUid(chest.id);
-function fixture(study: SyntheticStudy) {
+// Art files are packed in series and instance order. Inflate a study only on retrieval.
+function fixture(study: SyntheticStudy | (typeof art)[number]) {
   const bytes = new Map<string, Uint8Array<ArrayBuffer>>();
   const series = study.series.map((s) => ({
     uid: syntheticUid(study.id, s.number),
@@ -29,7 +33,15 @@ function fixture(study: SyntheticStudy) {
     instance: Array.from({ length: s.instances }, (_, i) => {
       const number = i + 1;
       const id = syntheticUid(study.id, s.number, number);
-      bytes.set(id, syntheticInstance(study, s, number).slice());
+      if ("synthetic" in study)
+        bytes.set(
+          id,
+          syntheticInstance(
+            study,
+            s as SyntheticStudy["series"][number],
+            number,
+          ).slice(),
+        );
       return {
         uid: id,
         number,
@@ -44,7 +56,22 @@ function fixture(study: SyntheticStudy) {
   return {
     ...study,
     series,
-    bytes,
+    get bytes() {
+      if (!bytes.size) {
+        const packed = gunzipSync(
+          readFileSync(new URL("../data/" + study.id + ".gz", import.meta.url)),
+        );
+        let at = 0;
+        for (const group of series)
+          for (const i of group.instance) {
+            const len = packed.readUInt32LE(at);
+            at += 4;
+            bytes.set(i.uid, packed.subarray(at, at + len));
+            at += len;
+          }
+      }
+      return bytes;
+    },
     uid: syntheticUid(study.id),
     started: study.studyDate + "T" + study.studyTime + "-05:00",
   };
@@ -52,18 +79,28 @@ function fixture(study: SyntheticStudy) {
 const [ct, mr, radiograph, followUp] = studies
   .slice(1)
   .map((s) => fixture(s as SyntheticStudy));
-function catalog(alternate = false, topology?: Config["topology"]) {
+const artworks = art.map(fixture);
+function catalog(
+  alternate = false,
+  topology?: Config["topology"],
+  art = false,
+) {
+  if (art) return artworks;
   if (alternate) return [radiograph, followUp];
   if (!topology) return [ct];
   return topology === "mixed" ? [ct, mr] : [ct, mr, radiograph, followUp];
 }
-export function summary(alternate = false, topology?: Config["topology"]) {
-  return catalog(alternate, topology).map(
-    ({ uid, description, series, bytes }) => ({
+export function summary(
+  alternate = false,
+  topology?: Config["topology"],
+  art = false,
+) {
+  return catalog(alternate, topology, art).map(
+    ({ uid, description, series }) => ({
       uid,
       description,
       series: series.length,
-      instances: bytes.size,
+      instances: series.reduce((n, s) => n + s.numberOfInstances, 0),
     }),
   );
 }
@@ -170,7 +207,7 @@ export function imagingDiscovery(c: Config, clinicalMetadata: any): Response {
 }
 
 function deniedReason(g: Grant, patient: string, c: Config, action: "s" | "r") {
-  if (patient !== c.patient && patient !== c.empty)
+  if (patient !== c.patient && patient !== c.artPatient && patient !== c.empty)
     return "Unrecognized patient reference.";
   const context = anchored(c) ? patientReference(c, patient) : patient;
   let permittedAction = false;
@@ -182,7 +219,7 @@ function deniedReason(g: Grant, patient: string, c: Config, action: "s" | "r") {
     permittedAction = true;
     if (match[1] === "patient") return g.patient === context;
     return (
-      patient === c.patient &&
+      (patient === c.patient || patient === c.artPatient) &&
       (g.patient === undefined || g.patient === context)
     );
   });
@@ -195,13 +232,15 @@ function deniedReason(g: Grant, patient: string, c: Config, action: "s" | "r") {
 }
 
 // Apply the same release policy to inventory, reports and direct retrieval.
-export function releasedStudies(c: Config, g: Grant) {
+export function releasedStudies(c: Config, g: Grant, patient = g.patient) {
   const guardian = "RelatedPerson/" + (c.guardian ?? "sam-guardian");
   const restricted =
     g.fhirUser === guardian || g.fhirUser?.endsWith("/" + guardian);
-  return catalog(c.alternate, c.topology).filter(
-    (study) => !restricted || study === ct,
-  );
+  return catalog(
+    c.alternate,
+    c.topology,
+    !!c.artPatient && patient === c.artPatient,
+  ).filter((study) => !restricted || study === ct);
 }
 
 export function studyIdentifiers(
@@ -231,7 +270,7 @@ async function search(url: URL, c: Config, g: Grant) {
   if (patients.length !== 1 || !patients[0])
     return error(400, "required", "Supply one patient reference.");
   const base = c.imagingBase;
-  const patient = [c.patient, c.empty].find(
+  const patient = [c.patient, c.artPatient, c.empty].find(
     (id) =>
       !!id &&
       (patients[0] === patientReference(c, id) ||
@@ -279,12 +318,12 @@ async function search(url: URL, c: Config, g: Grant) {
     return marked(fhir({ ...bundle, total: 0, entry: [] }), "search", effect);
   const candidates = c.archive
     ? [await inventory(c.archive)]
-    : releasedStudies(c, g);
+    : releasedStudies(c, g, patient);
   const entry = [];
   for (const selected of candidates) {
     const identifier = studyIdentifiers(base, selected.uid, selected.accession);
     const found =
-      patient === c.patient &&
+      (patient === c.patient || patient === c.artPatient) &&
       params
         .getAll("identifier")
         .every((param) =>
@@ -341,7 +380,8 @@ async function search(url: URL, c: Config, g: Grant) {
           ],
         },
       ],
-      address: c.base + "/wado/" + studyContext(c, g, selected.uid),
+      address:
+        c.base + "/wado/" + studyContext({ ...c, patient }, g, selected.uid),
     };
     entry.push(
       {
@@ -401,8 +441,6 @@ function accepts(header: string | null) {
 }
 
 async function retrieve(path: string, req: Request, c: Config, g: Grant) {
-  const denial = deniedReason(g, c.patient, c, "r");
-  if (denial) return forbidden(c, denial);
   if (path.startsWith("/wado/studies/"))
     return forbidden(c, "Missing study context prefix.");
   const route =
@@ -411,13 +449,19 @@ async function retrieve(path: string, req: Request, c: Config, g: Grant) {
     );
   if (!route) return error(404, "not-found", "Unknown WADO-RS path.");
   const [, assertion, study, group, instance] = route;
-  if (!validContext(assertion, c, g, study))
+  const patient =
+    c.artPatient && artworks.some((a) => a.uid === study)
+      ? c.artPatient
+      : c.patient;
+  const denial = deniedReason(g, patient, c, "r");
+  if (denial) return forbidden(c, denial);
+  if (!validContext(assertion, { ...c, patient }, g, study))
     return forbidden(c, "Invalid or expired study context.");
   if (c.archive && study !== c.archive.study)
     return forbidden(c, "Study outside archive configuration.");
   const selected = c.archive
     ? await inventory(c.archive)
-    : releasedStudies(c, g).find((item) => item.uid === study);
+    : releasedStudies(c, g, patient).find((item) => item.uid === study);
   if (!selected) return forbidden(c, "Study unavailable under release policy.");
   const groups = selected.series.filter((s) => !group || s.uid === group);
   const objects = groups

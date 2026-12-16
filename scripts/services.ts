@@ -36,6 +36,14 @@ export async function checkServices(browser: Browser, origin: string) {
         await page.evaluate(() => document.body.scrollWidth <= innerWidth),
         true,
       );
+      const routes = await page.$$eval(".route-row", (rows) =>
+        rows.map((r) => r.getAttribute("aria-label")!),
+      );
+      assert.deepEqual(
+        routes.map((r) => r.includes("→ your ") && !r.includes("gateway")),
+        [ehr, auth, imaging, imaging],
+      );
+      assert.equal(routes[3].includes("gateway"), archive && !imaging);
       const archiveButton = ".role-options button:last-child";
       const imagingButton = ".role-options button:nth-child(3)";
       const archiveState = () =>
@@ -71,8 +79,10 @@ export async function checkServices(browser: Browser, origin: string) {
           mock.url.origin + "/ehr/fhir",
         );
       const unified = ehr && imaging && archive;
-      if (unified) await page.click(".setup-form section input[type=checkbox]");
-      else if (imaging)
+      if (unified) {
+        await page.click(".setup-form section input[type=checkbox]");
+        assert.equal((await page.$$(".route-row.shared")).length, 2);
+      } else if (imaging)
         await page.type(
           "input[name=imagingBase]",
           "https://imaging.example/fhir",

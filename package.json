@@ -7,7 +7,7 @@
     "dev": "bun --watch src/main.ts",
     "check": "tsc --noEmit && bun test tests",
     "browser": "bun scripts/browser.ts",
-    "probe": "bun scripts/probe.ts"
+    "probe": "bun public/examples/imaging-check.mjs"
   },
   "dependencies": {
     "dicom-parser": "^1.8.21",

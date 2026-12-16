@@ -1,3 +1,4 @@
+import { activityURL } from "./saved";
 import { Footer } from "./footer";
 import { Edition, SlicePrint } from "./art";
 import type { Algorithm } from "./client-key";
@@ -346,7 +347,22 @@ function Connection() {
               : "Use the authorization code flow with PKCE. No signing key is needed."}
         </p>
         {backend &&
-          (builtIn ? (
+          (iss === demo ? (
+            <label>
+              Sample patient
+              <select
+                value={patient}
+                onChange={(e) => set({ patient: e.target.value })}
+              >
+                <option value="sam-example">
+                  Sam · CT, MRI and chest X-rays
+                </option>
+                <option value="art-example">
+                  Art · Geometric test patterns
+                </option>
+              </select>
+            </label>
+          ) : builtIn ? (
             <p className="mode-note">Using Sam’s approved sample records.</p>
           ) : (
             <>
@@ -403,7 +419,7 @@ function Connection() {
           </p>
         )}
         {debugLink && (
-          <a href={debugLink} target="_blank" rel="noreferrer">
+          <a href={activityURL(debugLink)} target="_blank" rel="noreferrer">
             Open private activity and test conditions ↗
           </a>
         )}
@@ -457,7 +473,7 @@ function Calls() {
         separately.
       </p>
       {debugLink && (
-        <a href={debugLink} target="_blank" rel="noreferrer">
+        <a href={activityURL(debugLink)} target="_blank" rel="noreferrer">
           Open private activity and test conditions ↗
         </a>
       )}
@@ -482,6 +498,21 @@ function Calls() {
             {c.requestId && (
               <div>
                 Request ID <code>{c.requestId}</code>
+                <div className="row">
+                  <Copy label="Copy ID" value={c.requestId} />
+                  {debugLink &&
+                    c.origin === location.origin &&
+                    c.operation !== "Client registration" &&
+                    c.operation !== "SMART discovery" && (
+                      <a
+                        href={activityURL(debugLink, c.requestId)}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Find in request activity ↗
+                      </a>
+                    )}
+                </div>
               </div>
             )}
             <h3>Request</h3>

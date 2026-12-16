@@ -21,6 +21,7 @@ export interface Settings {
   patient: string;
   empty?: string;
   enabled: boolean;
+  artPatient?: string;
   topology?: Config["topology"];
   imagingBase?: string;
   clinicalBase?: string;
@@ -59,6 +60,7 @@ export function config(base: string, s: Settings): Config {
     patient,
     empty,
     contextSecret,
+    artPatient: s.artPatient,
     topology: topology ?? (!s.imagingBase && !archive ? "anchored" : undefined),
     archive,
     introspectionId,
@@ -292,8 +294,10 @@ export function openStore(path: string) {
     presets.set(topology === "anchored" ? "demo" : topology, {
       ...settings({ name: "Reference sandbox" }),
       topology,
+      ...(topology === "anchored" ? { artPatient: "art-example" } : {}),
     });
   return {
+    presets: () => presets.keys(),
     get(id: string): Settings | undefined {
       if (presets.has(id)) return presets.get(id);
       const row = read.get(id) as { settings: string } | null;
@@ -457,7 +461,7 @@ export async function validate(
     scope.split(/\s+/).some((v: string) => v.startsWith("system/"))
   )
     return null;
-  const id = [s.patient, s.empty].find((id) => g.patient === id);
+  const id = [s.patient, s.artPatient, s.empty].find((id) => g.patient === id);
   if (!id) return null;
   const mapped =
     target.independentPatient &&

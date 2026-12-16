@@ -1,0 +1,81 @@
+# Connect an app over HTTP
+
+Start with GET $ORIGIN/s/demo/info or use the /info URL of the sandbox you were given. S means its base, C means clinicalBase and I means an imaging FHIR base. Keep URL paths intact. Use the endpoints advertised by C/.well-known/smart-configuration. The examples use the reference issuer.
+
+1. Register a client for a single grant type.
+2. For a public app use user authorization with PKCE. For a confidential app add a signed assertion at token exchange. For Backend Services go directly to client credentials.
+3. Search with the authorized patient at each service. Follow the Endpoint in each result to retrieve images.
+
+Read [the sample client source]($ORIGIN/examples/imaging-check.mjs) as a walkthrough of all three paths. You can implement each request in your language without running the sample. Start with run() for the sequence. Steps 1–2 show discovery and registration. Step 3 handles interactive authorization, while Backend Services goes directly to step 4 for token exchange. Steps 5–7 match the patient to each endpoint, search studies and retrieve images. Step 8 removes the temporary sandbox registration. [Expected results]($ORIGIN/guides/checks.txt) and [client diagnostics]($ORIGIN/guides/debug.txt) are available separately.
+
+## Register an app
+
+Let S = $ORIGIN/s/demo and C = S/fhir. GET C/.well-known/smart-configuration. Use the returned endpoints. Keep the clinical FHIR base path when appending the discovery suffix. Test other setups using their own clinicalBase from GET S/info. For the reference issuer, POST JSON to S/register. Choose one body.
+
+    {"client_name":"Example app","grant_types":["authorization_code"],"token_endpoint_auth_method":"none","redirect_uris":["http://localhost:3000/callback"]}
+    {"client_name":"Example confidential app","grant_types":["authorization_code"],"token_endpoint_auth_method":"private_key_jwt","redirect_uris":["http://localhost:3000/callback"],"jwks":{"keys":[{"kid":"k1","alg":"ES256","kty":"EC","crv":"P-256","x":"<public-x>","y":"<public-y>"}]}}
+    {"client_name":"Example backend","grant_types":["client_credentials"],"token_endpoint_auth_method":"private_key_jwt","jwks":{"keys":[{"kid":"k1","alg":"ES256","kty":"EC","crv":"P-256","x":"<public-x>","y":"<public-y>"}]}}
+
+Replace key placeholders with the public coordinates of your own P-256 key. ES384 with P-384 and RS384 with RSA public n and e also work. Set a distinct kid on each signing key. Registration accepts public keys only. An HTTP 201 response includes {"client_id":"<id>","debug_key":"<private capability>",...}. Both are local to this registration. For UI registration enter the same values on S and submit the registration form. Save the returned developer link securely.
+
+## User authorization
+
+Generate random state and a 32-byte random base64url PKCE verifier. Challenge = unpadded base64url(SHA256(ASCII(verifier))). Navigate to S/authorize with URL-encoded query fields:
+
+    response_type=code
+    client_id=<id>
+    redirect_uri=http://localhost:3000/callback
+    state=<unguessable>
+    aud=<C>
+    scope=launch/patient patient/ImagingStudy.rs
+    code_challenge_method=S256
+    code_challenge=<challenge>
+
+Add openid fhirUser for the sample guardian.
+
+### Select a sample account
+
+Browsers get an HTML account picker. For automation, check that GET S/info advertises sampleAuthorization equal to the discovered authorization_endpoint. Only the synthetic reference issuer provides this extension. Other issuers handle their own login and redirect.
+
+1. Send the authorization GET above with the exact header Accept: application/json. Expect HTTP 200 with request, expires_in (300 seconds) and accounts (an array of permitted synthetic account IDs). No HTML parsing is needed.
+2. POST application/x-www-form-urlencoded to the same endpoint with request=<returned value>&patient=<one of accounts>. Disable automatic redirect following. Each request value works once. Send cancel=1 in place of patient to decline.
+3. Expect HTTP 303. Check Location against the registered callback and state. Handle error before reading code. A command-line client using a loopback callback can inspect this response without opening a listener.
+
+4. Within 60 seconds POST application/x-www-form-urlencoded to S/token with grant_type=authorization_code, client_id, code, redirect_uri and code_verifier. For a confidential app also include client_assertion_type and client_assertion as described under Backend Services, with the confidential app’s own key, client ID and exact token endpoint. Keep grant_type=authorization_code and the PKCE verifier. Expect a bearer access_token, scope, expires_in, patient and authorization_details. If using identity, validate the ID token with the issuer's jwks_uri, issuer, audience, expiry and any nonce supplied. The fhirUser actor can be different from the patient. The synthetic selection stands in for an already identified user. Identity proofing is outside this demo.
+
+Optional clinical reads require their own patient/Patient.r, patient/RelatedPerson.r or patient/DiagnosticReport.rs scopes. GET C/Patient/sam-example, C/RelatedPerson/sam-guardian or C/DiagnosticReport?patient=sam-example with the authorized bearer. Request openid fhirUser with patient/RelatedPerson.r when acting as the guardian. For a particular report use patient/DiagnosticReport.r and GET C/DiagnosticReport/sample. Add identifier=urn:dicom:uid|urn:oid:<uid> to the imaging search using the report's imagingStudy identifier. Encode the entire parameter value. For each built-in case, DiagnosticReport.identifier carries the same ACSN system and accession as ImagingStudy.identifier and DICOM (0008,0050). Search DiagnosticReport by patient and identifier=system|accession. Match imagingStudy.identifier to the Study Instance UID. Decode presentedForm[0].data as base64 UTF-8 text for the indication, findings and impression.
+
+## Backend Services
+
+Sign a fresh JWT using the registered private key and matching alg and kid. Set iss and sub to client_id, aud to the exact token endpoint, iat to now, exp to now + 120 seconds and jti to a fresh random value. POST as form data to S/token:
+
+    grant_type=client_credentials
+    client_id=<id>
+    scope=system/ImagingStudy.rs
+    client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer
+    client_assertion=<signed JWT>
+
+Expect an access_token without a launch patient. In the presets, service registration permits Sam's mapped studies on each imaging server. The shared demo also permits art-example. Use the mapping for each endpoint. No interactive identity is inferred.
+
+## Search and retrieve
+
+Find smart-imaging-access in capabilities or associated_endpoints. For each imaging FHIR base I match the smart_on_fhir entry whose locations contains I. For patient grants use that entry's patient and scope. For backend grants use the agreed mapping. Encode the full patient value once as a query parameter.
+
+    GET I/ImagingStudy?patient=<encoded-patient>&_include=ImagingStudy:endpoint
+    Authorization: Bearer <app access token>
+
+In /info, search is the example for the default patient. artSearch and emptySearch, when available, belong to separate samples. Build each user-authorized request from the token binding. For example, after verifying the binding exists for I
+
+    const binding = token.authorization_details.find(e => e.type === "smart_on_fhir" && e.locations.includes(I))
+    const url = new URL(I + "/ImagingStudy")
+    url.searchParams.set("patient", binding.patient)
+    url.searchParams.set("_include", "ImagingStudy:endpoint")
+
+For a backend token there is no launch binding. Use the agreed patient for each service (see $ORIGIN/guides/checks.txt).
+Check Bundle.total and match ImagingStudy.endpoint.reference to the included Endpoint fullUrl. Read the urn:dicom:uid identifier and strip urn:oid: from its value. Keep the entire dicom-wado-rs Endpoint.address. Confirm the destination origin. Append the following paths directly, without replacing the address path:
+
+    /studies/{StudyInstanceUID}
+    /studies/{StudyInstanceUID}/series/{SeriesInstanceUID}
+    /studies/{StudyInstanceUID}/series/{SeriesInstanceUID}/instances/{SOPInstanceUID}
+
+GET with Authorization: Bearer <app access token> and Accept: multipart/related; type="application/dicom". Parse the MIME boundary and each DICOM part. Sam’s default CT returns 42 files, the first series 31, and one instance 1. Never follow a redirect carrying the bearer. POST token=<access_token> as form data to the reference issuer's /revoke to end access.

@@ -1,5 +1,12 @@
 import { save, savedClient } from "./saved";
-import { useEffect, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 export async function request(
   url: string,
   method = "GET",
@@ -18,7 +25,7 @@ export async function request(
   const value = res.status === 204 ? {} : await res.json();
   if (res.status === 401 && url.endsWith("/diagnostics"))
     throw Error(
-      "This private history link expired or is invalid. Register again to get a new client ID and link.",
+      "This private link has expired or is invalid. Open the latest link for this app, or register again to get a new client ID and link.",
     );
   if (!res.ok)
     throw Error(value.error_description || value.error || "HTTP " + res.status);
@@ -47,7 +54,10 @@ export function Copy({ value }: { value: string }) {
     </div>
   );
 }
-type EventRow = {
+export type EventRow = {
+  client?: string;
+  mode?: string;
+  operation?: string;
   at: string;
   requestId: string;
   grantId?: string;
@@ -87,7 +97,7 @@ type Rule = { effect: string; times?: number };
 type Rules = Record<string, Rule>;
 function next(row: EventRow) {
   if (row.status === 401)
-    return "Get a fresh access token and verify its audience.";
+    return "Check the audience and reconnect. After a sandbox restart, start authorization again or request a new backend token.";
   if (row.status === 403)
     return "Check the granted scopes, patient reference and study access.";
   if (row.status === 406)
@@ -97,61 +107,333 @@ function next(row: EventRow) {
   if (row.status === 503) return "Wait for Retry-After before trying again.";
   if (row.status >= 400) return "Check the request against the setup guide.";
 }
-function Events({ events }: { events: EventRow[] }) {
-  const groups = new Map<string, EventRow[]>();
-  for (const event of [...events].reverse()) {
-    const id = event.grantId || "";
-    if (!groups.has(id)) groups.set(id, []);
-    groups.get(id)!.push(event);
-  }
+function operation({ path, operation }: EventRow) {
+  if (operation === "discovery") return "Discovery";
+  if (operation === "registration" || path === "/register")
+    return "App registration";
+  if (path.includes("openid-configuration")) return "OpenID discovery";
+  if (path.includes("smart-configuration")) return "SMART discovery";
+  if (path.includes("/authorize")) return "Authorization";
+  if (path.includes("/token")) return "Token exchange";
+  if (path.includes("/ImagingStudy"))
+    return path.includes("/ImagingStudy/{id}")
+      ? "Study details"
+      : "Study search";
+  if (path.includes("/wado") || path.includes("/studies"))
+    return path.endsWith("/metadata") ? "Image metadata" : "Image retrieval";
   return (
-    <>
-      {!events.length && (
-        <p>No requests yet. Connect your app, then refresh activity.</p>
-      )}
-      {[...groups].map(([grant, rows]) => (
-        <section key={grant} className="grant">
-          <h3>{grant ? "Grant " + grant : "Requests without a grant ID"}</h3>
-          {rows.map((row) => (
-            <details key={row.requestId} className="trace">
-              <summary>
-                <span
-                  className={
-                    row.status >= 400 || row.status === 206
-                      ? "issue"
-                      : "success"
-                  }
-                >
-                  {row.status || "Unknown"}
-                </span>{" "}
-                <code>
-                  {row.method} {row.path}
-                </code>{" "}
-                {row.condition && <b>Test · {row.condition} </b>}
-                <time dateTime={row.at}>
-                  {new Date(row.at).toLocaleString()} · {row.ms} ms
-                </time>
-              </summary>
-              <p>
-                Request ID <code>{row.requestId || "Unavailable"}</code>
-              </p>
-              {row.note && <p>{row.note}</p>}
-              {row.reason && <p>{row.reason}</p>}
-              {row.checks?.length ? (
-                <ul>
-                  {row.checks.map((check, i) => (
-                    <li key={i}>{check}</li>
-                  ))}
-                </ul>
-              ) : (
-                <p>No checks recorded.</p>
-              )}
-              {next(row) && <p>{next(row)}</p>}
-            </details>
+    path
+      .split("/")
+      .filter((part) => part && part !== "{id}")
+      .at(-1) || "Request"
+  );
+}
+export function ActivityRow({
+  row,
+  prefix,
+  related,
+  onRelated,
+}: {
+  row: EventRow;
+  prefix?: ReactNode;
+  related?: number;
+  onRelated?: () => void;
+}) {
+  const [stage, effect] = row.condition?.split(".") ?? [];
+  return (
+    <details className="trace">
+      <summary>
+        <span
+          className={
+            row.status >= 400 || row.status === 206 || !row.status
+              ? "issue"
+              : "success"
+          }
+        >
+          {row.status || "Unknown"}
+        </span>{" "}
+        <strong>{operation(row)}</strong>
+        {row.condition && (
+          <b>Simulated · {effects[stage]?.[effect] || row.condition}</b>
+        )}
+        <time dateTime={row.at}>
+          {new Date(row.at).toLocaleString()} · {row.ms} ms
+          {prefix && <> · {prefix}</>}
+          {row.client && (prefix ? " · " : " · App ") + row.client}
+          {row.mode &&
+            row.mode !== row.client &&
+            " · " + (row.mode === "unknown" ? "Unattributed" : row.mode)}
+        </time>
+        {(row.reason || row.note) && (
+          <span className="trace-note">{row.reason || row.note}</span>
+        )}
+      </summary>
+      <p>
+        <code>
+          {row.method} {row.path}
+        </code>
+      </p>
+      Request ID <Copy value={row.requestId} />
+      {row.checks?.length ? (
+        <ul>
+          {row.checks.map((check, i) => (
+            <li key={i}>{check}</li>
           ))}
-        </section>
-      ))}
-    </>
+        </ul>
+      ) : (
+        <p>No checks recorded.</p>
+      )}
+      {next(row) && <p>{next(row)}</p>}
+      {row.grantId && (
+        <p>
+          Grant <code>{row.grantId}</code>
+        </p>
+      )}
+      {!!related && onRelated && (
+        <button type="button" onClick={onRelated}>
+          Show this grant ({related} related)
+        </button>
+      )}
+    </details>
+  );
+}
+
+const activityLink =
+  new URLSearchParams(location.search).get("activity") === "1";
+// Read this before app.tsx removes the private fragment from the address bar.
+const linkedRequest = activityLink
+  ? new URLSearchParams(location.hash.slice(1)).get("request") || ""
+  : "";
+const empty: EventRow[] = [];
+function LiveActivity({
+  url,
+  secret,
+  initial = empty,
+  onClear,
+  onConditions,
+}: {
+  url: string;
+  secret: string;
+  initial?: EventRow[];
+  onClear?: () => void;
+  onConditions?: (rules: Rules, expiry?: string) => void;
+}) {
+  const pane = useRef<HTMLDivElement>(null);
+  const [rows, setRows] = useState(initial);
+  const [waiting, setWaiting] = useState<EventRow[]>();
+  const [paused, pause] = useState(false);
+  const [updated, setUpdated] = useState<Date>();
+  const [retry, setRetry] = useState(false);
+  const [expired, expire] = useState(false);
+  const [reload, refresh] = useState(0);
+  const [query, search] = useState(linkedRequest);
+  const [kind, filter] = useState("");
+  const [grant, scope] = useState("");
+  useEffect(() => {
+    if (activityLink) {
+      const section = pane.current?.closest<HTMLElement>(".card");
+      section?.setAttribute("tabindex", "-1");
+      section?.focus({ preventScroll: true });
+      section?.scrollIntoView({ block: "start" });
+    }
+  }, []);
+  useEffect(() => {
+    setRows(initial);
+    setWaiting(undefined);
+  }, [initial]);
+  useEffect(() => {
+    if (expired) return;
+    let timer: number | undefined;
+    const controller = new AbortController();
+    async function update(force = false) {
+      try {
+        const response = await fetch(url, {
+          headers: { Authorization: "Bearer " + secret },
+          redirect: "error",
+          cache: "no-store",
+          signal: AbortSignal.any([
+            controller.signal,
+            AbortSignal.timeout(10000),
+          ]),
+        });
+        if (controller.signal.aborted) return;
+        if ([401, 403, 404].includes(response.status)) {
+          expire(true);
+          setRows([]);
+          setWaiting(undefined);
+          return;
+        }
+        if (!response.ok) throw Error();
+        const data: {
+          events: EventRow[];
+          conditions?: Rules;
+          expiresAt?: string;
+        } = await response.json();
+        if (controller.signal.aborted) return;
+        if (data.conditions) onConditions?.(data.conditions, data.expiresAt);
+        const incoming = [
+          ...new Map(data.events.map((e) => [e.requestId, e])).values(),
+        ];
+        const el = pane.current;
+        // Keep the current snapshot in place while a reader is inspecting it.
+        if (
+          !force &&
+          el &&
+          (el.scrollTop > 0 || el.querySelector("details[open],:focus-within"))
+        )
+          setWaiting(incoming);
+        else {
+          setRows(incoming);
+          setWaiting(undefined);
+        }
+        setUpdated(new Date());
+        setRetry(false);
+      } catch {
+        if (controller.signal.aborted) return;
+        setRetry(true);
+      }
+      if (!paused && !controller.signal.aborted)
+        timer = window.setTimeout(update, 4000);
+    }
+    if (!paused || reload) void update(!!reload);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [url, secret, paused, reload, expired, initial, onConditions]);
+  if (expired)
+    return (
+      <p role="alert">
+        Live updates stopped. This private link is no longer valid. Open the
+        latest link for this setup.
+      </p>
+    );
+  const ids = new Set(rows.map((row) => row.requestId));
+  const pending = waiting?.filter((row) => !ids.has(row.requestId)).length || 0;
+  const counts = new Map<string, number>();
+  for (const row of rows)
+    if (row.grantId)
+      counts.set(row.grantId, (counts.get(row.grantId) || 0) + 1);
+  const filtered = rows.filter(
+    (row) =>
+      (!grant || row.grantId === grant) &&
+      (!kind ||
+        (kind === "simulated"
+          ? row.condition
+          : row.status >= 400 || row.status === 206)) &&
+      [
+        operation(row),
+        row.method,
+        row.path,
+        row.status,
+        row.requestId,
+        row.client,
+        row.mode,
+        row.note,
+        row.reason,
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(query.trim().toLowerCase()),
+  );
+  return (
+    <div className="live-activity">
+      <div className="row">
+        <strong>
+          {paused
+            ? "Paused"
+            : retry
+              ? "Reconnecting…"
+              : updated
+                ? "Live"
+                : "Connecting…"}
+        </strong>
+        <button
+          type="button"
+          onClick={() => {
+            refresh(0);
+            pause(!paused);
+          }}
+        >
+          {paused ? "Resume" : "Pause"}
+        </button>
+        <button
+          type="button"
+          className={pending ? "primary" : undefined}
+          onClick={() => {
+            if (waiting && pending) {
+              setRows(waiting);
+              setWaiting(undefined);
+              if (pane.current) pane.current.scrollTop = 0;
+            }
+            refresh((n) => n + 1);
+          }}
+        >
+          {pending ? "Show " + pending + " new" : "Refresh activity"}
+        </button>
+      </div>
+      <p>
+        {updated && "Last updated " + updated.toLocaleTimeString() + " · "}Up to
+        100 requests from the last 48 hours.
+      </p>
+      {retry && (
+        <p role="status">
+          Couldn’t refresh activity.{" "}
+          {paused ? "Try refreshing manually." : "Retrying automatically."}
+        </p>
+      )}
+      <div className="live-search">
+        <input
+          type="search"
+          aria-label="Search activity"
+          placeholder="Operation or request ID"
+          value={query}
+          onChange={(e) => search(e.target.value)}
+        />
+        <select
+          aria-label="Filter requests"
+          value={kind}
+          onChange={(e) => filter(e.target.value)}
+        >
+          <option value="">All responses</option>
+          <option value="issues">Errors or partial</option>
+          <option value="simulated">Simulated</option>
+        </select>
+      </div>
+      {grant && (
+        <button type="button" onClick={() => scope("")}>
+          Show all grants
+        </button>
+      )}
+      <div className="live-list" ref={pane}>
+        {!filtered.length && (updated || paused) && (
+          <p>
+            {query && query === linkedRequest
+              ? "No request with this ID is in the app’s recent activity. It may have expired or reached the server before we could identify the app. Clear the search to see other requests."
+              : rows.length
+                ? "No matching requests."
+                : "No requests yet. Try connecting an app."}
+          </p>
+        )}
+        {filtered.reverse().map((row) => (
+          <ActivityRow
+            key={row.requestId}
+            row={row}
+            related={row.grantId && !grant ? counts.get(row.grantId)! - 1 : 0}
+            onRelated={() => {
+              scope(row.grantId!);
+              search("");
+              filter("");
+            }}
+          />
+        ))}
+      </div>
+      {onClear && !!rows.length && (
+        <button type="button" onClick={onClear}>
+          Clear history
+        </button>
+      )}
+    </div>
   );
 }
 export function OperatorActivity({
@@ -161,30 +443,20 @@ export function OperatorActivity({
   url: string;
   secret: string;
 }) {
-  const [events, set] = useState<EventRow[]>();
-  const [error, fail] = useState("");
-  async function load() {
-    fail("");
-    try {
-      set((await request(url, "GET", undefined, secret)).events);
-    } catch (e) {
-      fail((e as Error).message);
-    }
-  }
+  const [open, setOpen] = useState(activityLink);
   return (
     <details
       className="card ops"
-      onToggle={(e) => {
-        if (e.currentTarget.open && !events) void load();
-      }}
+      open={open}
+      onToggle={(e) => setOpen(e.currentTarget.open)}
     >
       <summary>Sandbox activity</summary>
       <p>
-        Redacted requests across this sandbox. Only operators can see this view.
+        Requests from all apps that reached this sandbox. Some calls, including
+        discovery, can arrive before we know which app is calling. Calls made
+        directly to external services won’t appear here.
       </p>
-      <button onClick={load}>Refresh activity</button>
-      {error && <p role="alert">{error}</p>}
-      {events && <Events events={events} />}
+      {open && <LiveActivity url={url} secret={secret} />}
     </details>
   );
 }
@@ -209,6 +481,11 @@ export function Developer({
   const [error, fail] = useState("");
   const [busy, setBusy] = useState(false);
   const [clock, tick] = useState(Date.now());
+  const syncConditions = useCallback((rules: Rules, expiry = "") => {
+    setRules(rules);
+    setExpiry(expiry);
+    tick(Date.now());
+  }, []);
   async function action(path = "", method = "GET", body?: Rules) {
     setBusy(true);
     fail("");
@@ -242,10 +519,7 @@ export function Developer({
                 : "Conditions reset.",
         );
       }
-      const [history, state] = await Promise.all([
-        call("diagnostics"),
-        call("conditions"),
-      ]);
+      const history = await call("diagnostics");
       if (!path) {
         const r = history.registration;
         save({
@@ -263,9 +537,7 @@ export function Developer({
         });
       }
       setLog(history);
-      setRules(state.conditions || {});
-      setExpiry(state.expiresAt || "");
-      tick(Date.now());
+      syncConditions(history.conditions || {}, history.expiresAt);
     } catch (e) {
       fail((e as Error).message);
     } finally {
@@ -358,29 +630,31 @@ export function Developer({
       <div className="console-update">
         {error && <p role="alert">{error}</p>}
         <span role="status">{busy ? "Updating…" : message}</span>
-        <button disabled={busy} onClick={() => action()}>
-          Refresh activity
-        </button>
+        {!log && error && (
+          <button disabled={busy} onClick={() => action()}>
+            Retry
+          </button>
+        )}
       </div>
       {log && (
         <div className="console-body">
           <section className="card activity">
             <h2>Request activity</h2>
             <p>
-              Expand a request to see its checks. Private values are hidden.
+              Only requests we can match to this app appear here. For anonymous
+              discovery or calls directly to other services, check your app’s
+              logs. Expand a request to see the checks and redacted route.
             </p>
-            <Events events={log.events} />
-            {!!log.events.length && (
-              <button
-                disabled={busy}
-                onClick={() =>
-                  confirm("Clear this app’s request history?") &&
-                  action("diagnostics", "DELETE")
-                }
-              >
-                Clear history
-              </button>
-            )}
+            <LiveActivity
+              url={base + "/diagnostics"}
+              secret={secret}
+              initial={log.events}
+              onConditions={syncConditions}
+              onClear={() => {
+                if (!busy && confirm("Clear this app’s request history?"))
+                  void action("diagnostics", "DELETE");
+              }}
+            />
           </section>
           <section className="card controls">
             <h2>Test conditions</h2>

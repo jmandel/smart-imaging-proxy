@@ -22,3 +22,9 @@ Run `python scripts/render_samples.py` from the project root with NumPy, SciPy a
 - The 1024 × 1024 chest radiographs use procedural attenuation layers and a projected vessel tree. Each image covers a 360 mm field.
 
 [fixtures.ts](../src/fixtures.ts) wraps each plane as an Explicit VR Little Endian Part 10 file with unsigned 16-bit MONOCHROME2 pixels. The [study catalog](studies.json) supplies the inventory and report narratives. Patient metadata and the DICOM writer derive from the [SMART Imaging proxy demo](https://github.com/jmandel/smart-imaging-proxy/tree/93e68b887588d72496ed7b83940187858180827a) under the included Apache 2.0 license.
+
+## Section Studies
+
+The shared demo includes Art Example (art-example, DICOM MRN AEXAMPLE01). These test patterns come from [Section Studies](https://github.com/jmandel/le3d/tree/ce38b8e). Art has independent accessions, study identifiers and reports. Patient grants distinguish Art and Sam. Demo backend clients may request either. The RGB stack stores 192 interleaved RGB Secondary Capture instances ordered by increasing Z.
+
+The compressed files contain consecutive length-prefixed Part 10 instances in manifest order. Each length is a little-endian 32-bit unsigned integer. To reproduce, check out le3d revision ce38b8e in ../le3d, run bun install in both projects, then run `bun scripts/art-samples.js` here. The reference server uses only the checked-in fixtures at runtime. Change the study IDs when replacing pixel content so new images get new identifiers.

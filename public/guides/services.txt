@@ -1,0 +1,66 @@
+# Supply one or more services
+
+S is the sandbox base returned at creation. C is the clinical FHIR base and I is an imaging FHIR base. [Operator API]($ORIGIN/guides/setups.txt) covers private settings, publishing and checking discovery, draft activation and archive verification. [App API]($ORIGIN/guides/client.txt) covers registration and testing your setup.
+
+## Supply a service
+
+See $ORIGIN/interop for completed scripted public, confidential and Backend Services tests with Keycloak, HAPI FHIR and Orthanc. The authorization and FHIR servers used SMART adapters. Keycloak handled PKCE, RS384 client assertions and introspection. The client type selector shows each set of 20 results. The adapter supplied the patient and endpoint bindings and authenticated calls from the FHIR servers. HAPI handled Patient reads and ImagingStudy searches. Its adapter checked permissions and translated the references. Orthanc served DICOMweb directly.
+
+Anyone can create a synthetic test setup. Browser management calls are same-origin. Server-side requests to external token, introspection and archive endpoints require the destination origin in the host’s TRUSTED_ORIGINS setting. Use HTTPS for hosted services. Loopback examples require a local deployment. Do not include query strings, credentials or fragments. For discovery inspection POST {"clinicalBase":"https://ehr.example/fhir"} to $ORIGIN/api/discover.
+
+POST application/json to $ORIGIN/api/sandboxes. In the UI choose the matching service under $ORIGIN/setup. Include a public name. Supply patient with the clinical FHIR ID of one synthetic patient with studies (default sam-example). External services need only that patient. To test a successful search with no matches, optionally supply empty with a second ID. Omit it on creation or send an empty string on update to remove that case. Only use emptySearch when supplied. The reference sandbox includes robin-example for this optional test. The reference client follows the authorized patient for user access. Backend Services need an approved patient ID because there is no user grant. All examples use synthetic fixtures. Replace public key coordinates with the service’s real public values. Omit credential unless the archive requires it.
+
+1. External imaging FHIR service with reference issuer and EHR:
+    {"mode":"external-imaging","name":"Example images","imagingBase":"https://images.example/fhir","inspectionKeys":{"keys":[{"kid":"service1","alg":"ES256","kty":"EC","crv":"P-256","x":"<public-x>","y":"<public-y>"}]},"expected":"One chest study"}
+   Map the absolute clinical patient to your study. You can add the service JWKS after creation. Use client ID imaging by default. Advertise the same issuer and patient_reference_base at your imaging server. Implement both search and retrieval.
+
+2. External authorization service with reference imaging:
+    {"mode":"external-authorization","name":"Example issuer","issuer":"https://as.example","authorizationUrl":"https://as.example/authorize","tokenUrl":"https://as.example/token","introspectionUrl":"https://as.example/introspect","introspectionId":"imaging","registration":"https://as.example/register","systemClient":"approved-app"}
+   Set userApps to public, confidential, both (default), or none. For backend-only use none with systemClient and omit authorizationUrl. The public app setup page and generated discovery describe these choices. Omit registration for manual setup. Supply registrationGuide with a public HTTPS page describing how app developers obtain a client ID. Optionally supply clinicalBase for an external EHR. In Server setup, open Preview SMART configuration under Clinical FHIR. Use the saved discovery.clinical JSON for publication after the sandbox ID is assigned. Read the generated public inspectionKeys with the management key and register them with your issuer for system/introspect. Grant the client both FHIR audiences. Specify systemClient to authorize an external backend app. Register the reference client with your issuer separately.
+
+3. External clinical EHR with reference issuer and imaging:
+    {"mode":"external-ehr","name":"Example records","clinicalBase":"https://ehr.example/fhir","inspectionKeys":{"keys":[{"kid":"service1","alg":"ES256","kty":"EC","crv":"P-256","x":"<public-x>","y":"<public-y>"}]}}
+   POST this configuration first. Use the returned base as S for this new setup. Do not use /s/demo. Let C be your external clinicalBase, including its path.
+
+   - Get the operator configuration as described below. Serve discovery.clinical at GET C/.well-known/smart-configuration on your EHR. For example, if C is http://127.0.0.1:4251/fhir, your EHR must handle GET /fhir/.well-known/smart-configuration. Concatenate the suffix and preserve /fhir. Check the issuer equals S and associated_endpoints includes S/imaging/fhir. Directly GET the discovery URL to verify it. The optional /api/discover check requires an allowlisted origin.
+   - Register an app at S/register. Authorize with aud=C and scope=launch/patient patient/Patient.r patient/ImagingStudy.rs. Select sam-example and exchange the code as above.
+   - Serve GET C/Patient/sam-example. Verify the bearer via S/introspect with your service's public key registered during setup, client ID imaging and system/introspect. Check active, expiry, issuer, clinical audience, patient binding and patient read scope before releasing the synthetic record. Refuse missing or unrelated tokens.
+   - Query S/imaging/fhir/ImagingStudy with the grant's absolute patient URL C/Patient/sam-example. Expect the identical URL in subject.reference. A URL rooted under S/fhir instead must fail.
+
+4. External DICOMweb archive behind reference imaging:
+    {"mode":"archive","name":"Example archive","archiveBase":"https://archive.example/dicomweb","study":"1.2.3.4","archiveAuth":"none"}
+   Set archiveAuth to none for anonymous requests or bearer to send a read-only archive access token in credential. The reference server stores the token and cannot refresh it. When editing the same archive URL, omit credential to keep it or set archiveAuth to none to remove it. A different URL needs a new token. Use POST $ORIGIN/api/sandboxes/<id>/check-archive with {} and the operator key to test the saved metadata URL. The result includes series and instance counts. Verify image downloads separately. The reference gateway allows 30 seconds per request, 16 MiB of metadata and 128 MiB per retrieval.
+
+   Supply one synthetic Study Instance UID. Support GET /studies/{uid}/metadata as application/dicom+json and multipart WADO-RS study, series and instance GETs in Explicit VR Little Endian. The gateway uses an independent read-only archive credential if required. The app token never goes upstream. A different study must fail before contacting the archive.
+
+## Combining outside services
+
+Use one POST per setup. Start with the corresponding JSON above. Optional fields select the other components.
+
+- EHR plus imaging — add imagingBase to external-ehr. Both services advertise the shared issuer and the same patient namespace. Supply the agreed public inspectionKeys for services checking app grants.
+- Authorization plus EHR — add clinicalBase to external-authorization. Publish SMART metadata at the EHR with its actual issuer, registration process, imaging URL and supported grants. If the issuer and imaging service are external but the clinical base is supplied here, set imagingBase instead.
+- Authorization plus archive, EHR plus archive, or all three — add archiveBase and study to external-authorization or external-ehr. For all three include clinicalBase on external-authorization. The reference imaging service protects retrieval and checks archive metadata and object identifiers. For example
+    {"mode":"external-authorization","name":"Example hospital","clinicalBase":"https://ehr.example/fhir","issuer":"https://as.example","authorizationUrl":"https://as.example/authorize","tokenUrl":"https://as.example/token","introspectionUrl":"https://as.example/introspect","archiveBase":"https://archive.example/dicomweb","study":"1.2.3.4"}
+- An external imaging server always covers its own retrieval and archive. Do not combine imagingBase with archiveBase. If you already operate the whole sandbox, go directly to $ORIGIN/client. If you need only reference services use the shared $ORIGIN/s/demo.
+
+## Example policy agreement
+
+SMART token introspection is the starting point. Authorization and FHIR operators agree on the client, scopes, audience, actor and patient mapping and whether a separate record lookup is needed. The following choices are specific to this sandbox.
+
+The imaging server obtains its own Backend Services bearer as described in $ORIGIN/guides/client.txt with scope system/introspect. POST the original token as token=<app token> to the configured introspection endpoint using the service bearer. For example, the relevant fields of a default patient response include these values. Substitute a current Unix expiry. The full authorization_details also contains the clinical entry.
+
+    {"active":true,"iss":"<S>","aud":["<C>","<I>"],"exp":1800000000,"client_id":"<app>","scope":"launch/patient patient/ImagingStudy.rs","patient":"sam-example","authorization_details":[{"type":"smart_on_fhir","locations":["<I>"],"patient":"<C>/Patient/sam-example","scope":"patient/ImagingStudy.rs"}]}
+
+Require an active, unexpired token from the configured issuer for the target audience. Use that endpoint's binding and scope. A service grant uses system scope and its approved client ID. For guardian tests, include openid fhirUser and bind the verified actor to C/RelatedPerson/sam-guardian. The demo knows this active relationship from synthetic fixtures. For an external issuer the operators must agree that a patient grant without actor information represents self-access, and always identify delegates explicitly. It does not implement general relationship evaluation. The issuer need not know study IDs.
+
+The imaging service applies its own release rule both at search and at retrieval. A separate DICOMweb operator would agree on token verification, context verification and audience with the imaging service. Here the gateway implements both checks. It embeds a five-minute MAC in the address prefix, bound to the allowed study, patient, client, actor, scope, issuer and retrieval service. The app treats the prefix as opaque. The archive behind the gateway receives ordinary DICOMweb requests for approved data.
+
+## Example files
+
+Use these matching public teaching fixtures to build a one-instance server. They are independent of protected sandbox studies.
+
+- $ORIGIN/examples/instance.dcm — synthetic CT file, Explicit VR Little Endian.
+- $ORIGIN/examples/metadata.json — DICOM JSON for that file. Use 0020000D.Value[0] as Study Instance UID. The gateway compares patient, study, series and instance IDs with the files it receives.
+- $ORIGIN/examples/search.json — example FHIR Bundle with ImagingStudy and included Endpoint. Replace the example origins, subject and context with your actual values. Keep the study identifier and endpoint reference paired.
+
+For a single-file WADO response send Content-Type: multipart/related; type="application/dicom"; boundary=sample. Concatenate ASCII "--sample\r\nContent-Type: application/dicom\r\n\r\n", the raw DICOM file bytes, and ASCII "\r\n--sample--\r\n". Use actual CRLF line endings. Enforce authorization and check the requested UIDs before returning any bytes.

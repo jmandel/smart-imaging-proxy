@@ -31,6 +31,18 @@ export function privateLink(e: Entry) {
     ? e.base + "#debug=" + e.secret
     : location.origin + "/manage?id=" + e.id + "#key=" + e.secret;
 }
+export function activityURL(link: string, requestId?: string) {
+  const url = new URL(link, location.href);
+  if (url.origin === location.origin) {
+    url.searchParams.set("activity", "1");
+    if (requestId) {
+      const fragment = new URLSearchParams(url.hash.slice(1));
+      fragment.set("request", requestId);
+      url.hash = fragment.toString();
+    }
+  }
+  return url.href;
+}
 export function handoff(entries: Entry[]) {
   return JSON.stringify(
     {

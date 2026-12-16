@@ -138,7 +138,7 @@ main .access-hero h1 {
 }
 .picker {
   display: grid;
-  grid-template-columns: 1.55fr 1fr;
+  grid-template-columns: 1.25fr 1fr;
   background: var(--tint);
   padding: clamp(18px, 3.2vw, 38px);
   gap: 1rem 5%;
@@ -201,7 +201,7 @@ main .access-hero h1 {
 
 .owners {
   border-left: 1px solid var(--line);
-  padding-left: 10%;
+  padding-left: 6%;
   font-size: 0.92rem;
   align-self: center;
 }
@@ -616,5 +616,405 @@ main .access-hero h1 {
   .setup-form select,
   .controls select {
     padding-inline: 0.45rem;
+  }
+}
+/* Each branch pairs a role with its owner. The same print marks its fields. */
+.picker .service-tree .role-options {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+
+  gap: 0.5rem;
+  margin-top: 1.4rem;
+}
+.service-tree .role-options button {
+  position: relative;
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1fr) auto 1.1rem;
+  grid-template-areas: "mark name owner box";
+  gap: 0.75rem;
+  align-items: center;
+  padding: 0.72rem 0.85rem;
+  overflow: visible;
+}
+.role-mark {
+  grid-area: mark;
+  display: inline-flex;
+  width: 2rem;
+  height: 2rem;
+  flex: none;
+}
+.role-mark svg {
+  width: 100%;
+  height: 100%;
+}
+.role-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+}
+.role-label {
+  grid-area: name;
+}
+.role-label > span {
+  display: block;
+  font-size: 0.83rem;
+  font-weight: 400;
+  line-height: 1.4;
+  margin-top: 0.15rem;
+  color: var(--text);
+}
+.service-tree .role-box {
+  grid-area: box;
+}
+.service-tree em {
+  grid-area: owner;
+}
+@media (max-width: 680px) {
+  .service-tree .role-options button {
+    grid-template-columns: 1.65rem 1fr 1.1rem;
+    grid-template-areas: "mark name box" "mark owner box";
+    gap: 0.2rem 0.65rem;
+    padding: 0.65rem;
+  }
+  .service-tree .role-mark {
+    height: 1.65rem;
+    width: 1.65rem;
+  }
+  .service-tree .role-label > span {
+    font-size: 0.8rem;
+  }
+}
+.setup-form .patient-rule {
+  border-top: 1px solid var(--line);
+  padding-top: 1rem;
+  margin-top: 1.4rem;
+}
+
+.live-activity,
+.trace {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.live-list {
+  max-height: 62vh;
+  overflow: auto;
+  margin-block: 0.8rem;
+  scrollbar-gutter: stable;
+}
+.live-search {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block: 0.75rem;
+}
+.live-search input {
+  flex: 2 1 13rem;
+  min-width: 0;
+}
+.live-search select {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+.trace .trace-note {
+  display: block;
+  margin-left: 1.3rem;
+  font-size: 0.9em;
+}
+.route-map {
+  margin: 1rem 0 1.25rem;
+  font-size: clamp(0.79rem, 1.35vw, 0.92rem);
+  color: var(--ink);
+}
+.route-head,
+.route-row {
+  display: grid;
+  grid-template-columns: 31% 34.5% 34.5%;
+  align-items: center;
+}
+.route-head {
+  text-align: center;
+  padding-bottom: 0.55rem;
+}
+.route-head strong:first-child {
+  text-align: left;
+}
+.route-track {
+  position: relative;
+  grid-column: 2/-1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  background: linear-gradient(to right, var(--panel) 50%, var(--bg) 50%);
+  border-inline: 1px solid var(--line);
+  padding: 0.52rem 0;
+}
+.route-row:nth-child(2) .route-track {
+  border-top: 1px solid var(--line);
+}
+.route-row:last-of-type .route-track {
+  border-bottom: 1px solid var(--line);
+}
+.route-end {
+  display: flex;
+  position: relative;
+  align-items: center;
+  justify-content: center;
+  height: 2rem;
+}
+.route-end b {
+  font-size: 0.84em;
+  border: 1px solid var(--rule);
+  background: var(--tint);
+  padding: 0.32rem;
+  z-index: 1;
+}
+.route-end .role-mark {
+  background: var(--panel);
+  z-index: 1;
+}
+.route-end:before,
+.route-end:after {
+  content: "";
+  position: absolute;
+  right: calc(50% + 1.4rem);
+}
+.route-end:before {
+  height: 1px;
+  left: -0.65rem;
+  background: var(--rule);
+}
+.route-end:after {
+  width: 0.38rem;
+  height: 0.38rem;
+  border: solid currentColor;
+  border-width: 1px 1px 0 0;
+  transform: rotate(45deg);
+}
+.team .route-end {
+  grid-column: 2;
+}
+.team .route-end:before {
+  left: calc(-100% - 0.65rem);
+}
+.gateway .route-end:first-child:after {
+  display: none;
+}
+.gateway .route-end + .route-end:before {
+  left: -50%;
+}
+.shared .route-end .role-mark {
+  outline: 1px solid var(--accent);
+  outline-offset: 3px;
+}
+.route-map small {
+  display: block;
+  margin-top: 0.65rem;
+}
+.owners p + p {
+  margin-top: 0.65rem;
+}
+.organizer {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+form.organizer {
+  max-width: 30rem;
+}
+.organizer h1 {
+  margin: 0.6em 0;
+}
+.organizer h2,
+.organizer .apps {
+  margin: 2rem 0 1rem;
+  border-top: 1px solid var(--line);
+  padding-top: 1.3rem;
+}
+.organizer button {
+  font-size: 0.88rem;
+  padding: 0.5rem 0.75rem;
+}
+.organizer .tools,
+.organizer .scale {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+.organizer .tools > b,
+.organizer .tools > strong {
+  margin-right: auto;
+}
+.organizer .tools small {
+  margin-left: auto;
+}
+.organizer .readouts {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 2px;
+  margin-top: 1.4rem;
+}
+.organizer .readouts button {
+  border: 0;
+  background: var(--tint);
+  text-align: left;
+  padding: 1rem;
+  line-height: 1.4;
+}
+.organizer .readouts button:is(:hover, [aria-pressed="true"]) {
+  background: var(--ink);
+  color: var(--bg);
+}
+.organizer .readouts b {
+  display: block;
+  font-size: clamp(1.2rem, 2.3vw, 2rem);
+  letter-spacing: -0.04em;
+  line-height: 1.15;
+  margin-top: 0.6rem;
+}
+.organizer .scale {
+  justify-content: space-between;
+  font-size: 0.84rem;
+  margin: 1.2rem 0 0.5rem;
+}
+.organizer .bars {
+  display: flex;
+  height: 8rem;
+  border-bottom: 1px solid var(--rule);
+  background: repeating-linear-gradient(
+    to top,
+    transparent 0,
+    transparent calc(25% - 1px),
+    var(--line) 25%
+  );
+}
+.organizer .bars + .scale {
+  margin-top: 0.45rem;
+}
+.organizer .bars button {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  background: transparent;
+  padding: 0 1px;
+  color: var(--blue);
+}
+.organizer .bars svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.organizer .bars button:is(:hover, :focus-visible, [aria-pressed="true"]) {
+  background: var(--tint);
+  color: var(--red);
+  outline: 1px solid currentColor;
+}
+.organizer .scroll {
+  overflow: auto;
+}
+.organizer table {
+  width: 100%;
+  text-align: left;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+  white-space: nowrap;
+}
+.organizer :is(td, th) {
+  border-bottom: 1px solid var(--line);
+  padding: 0.55rem 0.6rem;
+}
+.organizer td button {
+  border: none;
+  padding: 0.38rem 0.45rem;
+  color: var(--accent);
+  text-decoration: underline;
+  background: transparent;
+}
+.organizer td button:disabled {
+  color: inherit;
+  opacity: 1;
+  text-decoration: none;
+}
+.organizer td button:hover:enabled {
+  background: var(--tint);
+}
+.organizer .facets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
+  gap: 0.75rem;
+  margin: 1.25rem 0;
+}
+.organizer .facets label {
+  margin: 0;
+  min-width: 0;
+  font-size: 0.9rem;
+}
+.organizer .facets :is(input, select) {
+  padding: 0.5rem;
+  width: 100%;
+  min-width: 0;
+  height: 2.65rem;
+  margin-bottom: 0;
+}
+@media (max-width: 780px) {
+  .organizer .readouts {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .organizer .readouts button {
+    padding: 0.7rem 0.45rem;
+    font-size: 0.8rem;
+  }
+  .organizer .tools small {
+    margin: 0.4rem 0;
+  }
+  .organizer .facets {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.organizer .readouts button b {
+  color: inherit;
+}
+.organizer table button:disabled {
+  cursor: default;
+}
+a.layout-option {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(24rem, 1.2fr);
+  align-items: center;
+  gap: 1rem;
+}
+.layout-option[aria-current] {
+  padding-inline-start: .85rem;
+  border-left: 3px solid var(--accent);
+}
+.search-route,
+.search-route > span,
+.branches > span {
+  display: flex;
+  gap: 0.55rem;
+  align-items: center;
+  color: var(--text);
+  font-weight: 500;
+  font-size: 0.85rem;
+}
+.search-route .branches {
+  flex-direction: column;
+  align-items: start;
+}
+.search-route .role-mark {
+  height: 1.5rem;
+  width: 1.5rem;
+}
+.search-route code {
+  display: block;
+  font-size: 0.8rem;
+}
+@media (max-width: 800px) {
+  a.layout-option {
+    grid-template-columns: 1fr;
+  }
+  .search-route {
+    flex-wrap: wrap;
+  }
+  .search-route .branches {
+    max-width: 100%;
   }
 }

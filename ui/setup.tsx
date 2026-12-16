@@ -1,3 +1,4 @@
+import { checkDiscovery } from "../src/check-discovery";
 import { localDocument, externalDocument } from "../src/discovery";
 import { useState } from "react";
 import { Copy, request } from "./developer";
@@ -65,32 +66,7 @@ function Publish({ base, data }: { base: string; data: any }) {
             ". Check the path and allow anonymous GET.",
         );
       const actual = await res.json();
-      const missing = [
-        "issuer",
-        "authorization_endpoint",
-        "token_endpoint",
-        "introspection_endpoint",
-        "registration_endpoint",
-        "patient_reference_base",
-      ].filter((k) => data[k] && actual[k] !== data[k]);
-      const has = (src: any, cap: string) =>
-        Array.isArray(src?.capabilities) && src.capabilities.includes(cap);
-      if (
-        has(data, "smart-imaging-access") &&
-        !has(actual, "smart-imaging-access")
-      )
-        missing.push("capabilities");
-      for (const e of data.associated_endpoints) {
-        const a = actual.associated_endpoints?.find(
-          (x: any) => x.url === e.url,
-        );
-        if (
-          !a ||
-          a.patient_reference_base !== e.patient_reference_base ||
-          (has(e, "smart-imaging-access") && !has(a, "smart-imaging-access"))
-        )
-          missing.push("associated_endpoints for " + e.url);
-      }
+      const missing = checkDiscovery(data, actual);
       set(
         missing.length
           ? "Check these values against the sample — " + missing.join(", ")
@@ -538,13 +514,14 @@ export function Instructions({
     </>
   );
 }
+import { RoleMark } from "./art";
 export function Samples() {
   return (
     <details>
-      <summary>Use our synthetic CT sample</summary>
+      <summary>Get sample DICOM files</summary>
       <p>
-        Import this instance into your archive. Replace example addresses and
-        patient references in the sample response.
+        Import this chest CT image into your archive. Replace example addresses
+        and patient references in the sample response.
       </p>
       <div className="row">
         <a href="/examples/instance.dcm" download>
@@ -560,7 +537,17 @@ export function Samples() {
     </details>
   );
 }
-export function ServiceFields({ d, picked }: { d?: any; picked: string[] }) {
+export function ServiceFields({
+  d,
+  picked,
+  same,
+  unify,
+}: {
+  same: boolean;
+  unify: (v: boolean) => void;
+  d?: any;
+  picked: string[];
+}) {
   const [auth, ehr, imaging, archive] = roles.map((r) => picked.includes(r));
   const [archiveBase, setArchiveBase] = useState<string>(d?.archiveBase || "");
   const [archiveAuth, setArchiveAuth] = useState(
@@ -573,9 +560,6 @@ export function ServiceFields({ d, picked }: { d?: any; picked: string[] }) {
   const [images, setImages] = useState(d?.imagingBase || "");
   const [backendId, setBackendId] = useState(d?.systemClient || "");
   const [base, setBase] = useState(d?.clinicalBase || "");
-  const [same, unify] = useState(
-    !!d?.clinicalBase && d.clinicalBase === d.imagingBase,
-  );
   const [userApps, setUserApps] = useState(d?.userApps || "both");
   const [issuer, setIssuer] = useState(d?.issuer || "");
   const [overrides, setOverrides] = useState<Record<string, string>>(
@@ -695,7 +679,10 @@ export function ServiceFields({ d, picked }: { d?: any; picked: string[] }) {
   return (
     <>
       <section hidden={!ehr}>
-        <h3>Clinical FHIR</h3>
+        <h3 className="role-heading">
+          <RoleMark index={1} />
+          Clinical FHIR
+        </h3>
         <p>
           Enter the base where you serve Patient records. We’ll generate SMART
           discovery JSON and test records for your server.
@@ -733,10 +720,13 @@ export function ServiceFields({ d, picked }: { d?: any; picked: string[] }) {
         )}
       </section>
       <section hidden={!imaging}>
-        <h3>Imaging FHIR</h3>
+        <h3 className="role-heading">
+          <RoleMark index={2} />
+          Imaging FHIR
+        </h3>
         <p>
-          Your server answers ImagingStudy searches and supplies protected
-          DICOMweb retrieval URLs.{" "}
+          Apps search your server for ImagingStudy records, then follow the
+          DICOMweb link in each result to retrieve images.{" "}
           {archive
             ? "Connect your selected archive directly to this server."
             : "Use your existing archive or import the sample."}
@@ -778,7 +768,10 @@ export function ServiceFields({ d, picked }: { d?: any; picked: string[] }) {
         {imaging && <Samples />}
       </section>
       <section hidden={!auth}>
-        <h3>Authorization</h3>
+        <h3 className="role-heading">
+          <RoleMark index={0} />
+          Authorization
+        </h3>
         <p>
           Enter your authorization server’s issuer URL. We’ll suggest endpoint
           URLs for you to check. You’ll get a public key to register for{" "}
@@ -895,10 +888,14 @@ export function ServiceFields({ d, picked }: { d?: any; picked: string[] }) {
         </details>
       </section>
       <section hidden={auth || (!ehr && !imaging)}>
-        <h3>Check app tokens</h3>
+        <h3 className="role-heading">
+          <RoleMark index={0} />
+          Check app tokens
+        </h3>
         <p>
-          Our authorization server needs your service’s public signing keys for
-          introspection. You can add them after creating the sandbox.
+          Your FHIR server signs a request to check each app token with our
+          authorization server. Register the public keys for those signatures
+          now or after you create the sandbox.
         </p>
         <details open={!!d && !auth && (ehr || imaging)}>
           <summary>Register service keys</summary>
@@ -938,7 +935,10 @@ export function ServiceFields({ d, picked }: { d?: any; picked: string[] }) {
         </details>
       </section>
       <section hidden={!archive || imaging}>
-        <h3>DICOMweb archive</h3>
+        <h3 className="role-heading">
+          <RoleMark index={3} />
+          DICOMweb archive
+        </h3>
         <p>
           Reference imaging will request metadata and files for one study. Use
           synthetic data only.
@@ -1057,8 +1057,12 @@ export function ServiceFields({ d, picked }: { d?: any; picked: string[] }) {
       </section>
       {(auth || ehr || imaging || archive) && (
         <>
+          <h3 className="role-heading patient-rule">
+            <RoleMark index={1} />
+            Sample patient
+          </h3>
           <label>
-            Sample patient ID with studies
+            Patient ID with studies
             <input
               name="patient"
               required
@@ -1066,8 +1070,14 @@ export function ServiceFields({ d, picked }: { d?: any; picked: string[] }) {
             />
           </label>
           <p className="hint">
-            Use the ID from your clinical FHIR server, or keep{" "}
-            <code>sam-example</code> to use the sample record.
+            {ehr ? (
+              "Use the Patient resource ID on your clinical FHIR server."
+            ) : (
+              <>
+                The reference clinical server uses <code>sam-example</code>.
+                Change it if your test data uses a different ID.
+              </>
+            )}
           </p>
           {auth && userApps === "none" ? (
             <input type="hidden" name="empty" value="" />

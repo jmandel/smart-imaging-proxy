@@ -1,0 +1,30 @@
+# Standards and local examples
+
+## How the requests fit together
+
+These links track the main implementation guide. The patient_reference_base and endpoint-specific patient bindings below are sandbox examples under development. Reference account names, test conditions, sample policy and private management routes are local examples.
+
+- Discover the issuer and imaging services from the clinical base
+  https://build.fhir.org/ig/argonautproject/smart-imaging/en/specification.html#discovery-app
+- Choose the imaging permissions and grant
+  https://build.fhir.org/ig/argonautproject/smart-imaging/en/specification.html#imaging-permissions
+  https://build.fhir.org/ig/argonautproject/smart-imaging/en/specification.html#app-launch
+  https://build.fhir.org/ig/argonautproject/smart-imaging/en/specification.html#backend-services
+- Check token audiences and the patient reference authorized at each service
+  https://build.fhir.org/ig/argonautproject/smart-imaging/en/specification.html#app-token-handling
+  https://build.fhir.org/ig/argonautproject/smart-imaging/en/specification.html#patient-references
+- Distinguish the acting user from the patient and link a report across endpoints
+  https://build.fhir.org/ig/argonautproject/smart-imaging/en/specification.html#app-launch
+  https://build.fhir.org/ig/argonautproject/smart-imaging/en/identifiers.html#mapping-between-the-models
+- Find authorized studies and resolve each study’s retrieval address
+  https://build.fhir.org/ig/argonautproject/smart-imaging/en/specification.html#finding-studies-app
+  https://build.fhir.org/ig/argonautproject/smart-imaging/en/specification.html#retrieving-images-app
+- Agree on token validation and enforcement across services
+  https://build.fhir.org/ig/argonautproject/smart-imaging/en/specification.html#cooperating-servers
+  https://build.fhir.org/ig/argonautproject/smart-imaging/en/specification.html#authorization-server
+  https://build.fhir.org/ig/argonautproject/smart-imaging/en/specification.html#discovery-clinical-fhir-server
+  https://build.fhir.org/ig/argonautproject/smart-imaging/en/specification.html#imaging-server-authorization
+  https://build.fhir.org/ig/argonautproject/smart-imaging/en/specification.html#finding-studies-imaging-fhir-server
+  https://build.fhir.org/ig/argonautproject/smart-imaging/en/specification.html#retrieving-images-dicomweb-server
+
+- List a system for the connectathon. The form at https://argonautproject.github.io/smart-imaging-connectathon/register/ takes a public setup URL, supported access methods, test instructions and a contact. Creating a sandbox or registering an OAuth client does not create a listing.

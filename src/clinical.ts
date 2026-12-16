@@ -53,7 +53,16 @@ export function clinical(
     id: patient,
     active: true,
     name: [
-      { family: "Example", given: [patient === c.patient ? "Sam" : "Robin"] },
+      {
+        family: "Example",
+        given: [
+          patient === c.patient
+            ? "Sam"
+            : patient === c.artPatient
+              ? "Art"
+              : "Robin",
+        ],
+      },
     ],
   };
   if (type === "RelatedPerson") {
@@ -101,7 +110,12 @@ export function clinical(
             ].join("\n\n");
             return {
               resourceType: type,
-              id: index === 0 ? "sample" : "sample-" + (index + 1),
+              id:
+                patient === c.artPatient
+                  ? study.id
+                  : index === 0
+                    ? "sample"
+                    : "sample-" + (index + 1),
               status: "final",
               subject,
               identifier: [accession],
