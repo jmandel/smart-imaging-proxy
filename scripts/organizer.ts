@@ -106,6 +106,25 @@ try {
   assert.equal(await page.$(".trace"), null);
   await click("Sign out");
   await page.waitForSelector("[name=access]");
+  await page.goto(base + "/admin#key=" + key);
+  await page.waitForSelector(".history");
+  assert.equal(page.url(), base + "/admin");
+  await click("14 days");
+  await page.waitForSelector(".history");
+  await page.click(".history summary");
+  assert.ok(await page.$(".history tbody td"));
+  assert.equal(
+    await page.evaluate(
+      (secret) =>
+        [localStorage, sessionStorage].some((s) =>
+          JSON.stringify(s).includes(secret),
+        ),
+      key,
+    ),
+    false,
+  );
+  await page.reload();
+  await page.waitForSelector("[name=access]");
   assert.deepEqual(errors, []);
   console.log(
     "Organizer overview, filtered requests, scoped timeline, presentation and mobile layout passed.",

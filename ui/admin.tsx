@@ -66,7 +66,12 @@ function Trends({
       </div>
       <div className="scale">
         <strong>
-          {metrics[metric]} per {data.bucketMinutes === 1 ? "minute" : "hour"}
+          {metrics[metric]} per{" "}
+          {data.bucketMinutes === 1
+            ? "minute"
+            : data.bucketMinutes === 60
+              ? "hour"
+              : "day"}
         </strong>
         <span>
           {selected
@@ -140,8 +145,84 @@ function Trends({
     </>
   );
 }
+function History({ rows }: { rows: Activity["history"] }) {
+  const sum = rows.reduce(
+    (a, d) => ({
+      requests: a.requests + d.requests,
+      retrievals: a.retrievals + d.retrievals,
+      errors: a.errors + d.errors,
+      simulated: a.simulated + d.simulated,
+    }),
+    { requests: 0, retrievals: 0, errors: 0, simulated: 0 },
+  );
+  const cells = (row: typeof sum) => (
+    <>
+      {[row.requests, row.retrievals, row.errors, row.simulated].map((v, i) => (
+        <td key={i}>{v.toLocaleString()}</td>
+      ))}
+    </>
+  );
+  return (
+    <details className="history">
+      <summary>
+        All time · {sum.requests.toLocaleString()} requests ·{" "}
+        {sum.retrievals.toLocaleString()} successful retrievals
+      </summary>
+      <p>
+        Daily totals since counting began. Only anonymous totals remain after 14
+        days. Days with no requests are omitted.
+      </p>
+      <div className="scroll">
+        <table>
+          <thead>
+            <tr>
+              {[
+                "Date · UTC",
+                "Requests",
+                "Retrievals",
+                "Errors",
+                "Simulated",
+              ].map((k) => (
+                <th key={k}>{k}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th>All time</th>
+              {cells(sum)}
+            </tr>
+            {rows.map((d) => (
+              <tr key={d.day}>
+                <th>{d.day}</th>
+                {cells(d)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  );
+}
+function takeOrganizerKey() {
+  const key = new URLSearchParams(location.hash.slice(1)).get("key");
+  if (location.hash) history.replaceState(null, "", location.pathname);
+  return key?.trim() || "";
+}
 export function Admin() {
-  const [token, signIn] = useState("");
+  const [token, signIn] = useState(takeOrganizerKey);
+  useEffect(() => {
+    const open = () => {
+      const key = takeOrganizerKey();
+      if (key) {
+        show(undefined);
+        signIn(key);
+        reload((n) => n + 1);
+      }
+    };
+    window.addEventListener("hashchange", open);
+    return () => window.removeEventListener("hashchange", open);
+  }, []);
   const [minutes, windowSize] = useState(15);
   const [metric, select] = useState<Metric>("requests");
   const [filters, filter] = useState<Filters>({});
@@ -304,7 +385,7 @@ export function Admin() {
       )}
       {status}
       <div className="tools">
-        {[15, 60, 1440, 2880].map((n) => (
+        {[15, 60, 1440, 2880, 20160].map((n) => (
           <button
             key={n}
             aria-pressed={minutes === n}
@@ -316,7 +397,7 @@ export function Admin() {
               }
             }}
           >
-            {n === 15 ? "15 min" : n / 60 + " h"}
+            {n === 15 ? "15 min" : n === 20160 ? "14 days" : n / 60 + " h"}
           </button>
         ))}
         <small>
@@ -337,6 +418,7 @@ export function Admin() {
           Other errors · {t.clientErrors} 4xx · {t.serverErrors} 5xx
         </small>
       </div>
+      <History rows={data.history} />
       <h2>Where apps get to</h2>
       <p>
         Successful requests observed here. Apps may cache discovery or call

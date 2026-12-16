@@ -6,7 +6,7 @@ S is the sandbox base that issued the client ID, for example $ORIGIN/s/demo. Reg
 
 Open S?activity=1#debug=<debug_key> or choose View activity under Saved setups. The console refreshes every four seconds. Over HTTP, fetch S/diagnostics with your developer key and match requestId across snapshots. An operator can open Sandbox activity for all clients in their own sandbox. A 401 after key rotation requires the new private link.
 
-Request details expire after 48 hours or sooner if cleared or displaced. Clearing details and deleting a registration leave short-lived counts intact. On deployments with organizer access enabled, organizers can see retained activity across sandboxes, including registration names and request checks.
+Request details expire after 14 days or sooner if cleared or displaced. Clearing details and deleting a registration leave counts intact. Anonymous daily totals persist after 14 days. On deployments with organizer access enabled, organizers can see retained activity across sandboxes, including registration names and request checks.
 
 ## Private developer console and test conditions
 
@@ -28,7 +28,7 @@ Use one effect per stage. Set times to 1 for one eligible request or omit times 
 
 Search and retrieval injections carry X-Test-Condition such as search.503. They run after authorization checks. The guardian’s smaller inventory is an authorized result, distinct from a partial transfer.
 
-SQLite persists registrations, developer key hashes, conditions and up to 100 redacted events per client for up to 48 hours. Events omit query strings, identifiers in paths, credentials and payloads. A restart with the same database and origin preserves console access but requires fresh authorization. After operator reconfiguration or loss of your private developer key, register again.
+SQLite persists registrations, developer key hashes, conditions and up to 100 redacted events per client for up to 14 days. Events omit query strings, identifiers in paths, credentials and payloads. A restart with the same database and origin preserves console access but requires fresh authorization. After operator reconfiguration or loss of your private developer key, register again.
 
 ## Recovery
 

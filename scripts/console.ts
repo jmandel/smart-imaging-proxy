@@ -33,6 +33,45 @@ export async function checkConsole(browser: Browser, origin: string) {
   }
   await page.goto(origin + "/s/demo");
   await page.waitForSelector("input[name=redirect]");
+  await page.click(".dynreg summary");
+  for (const index of [3, 2, 1]) {
+    await page.click(".switch button:nth-child(" + index + ")");
+    const [endpoint, example] = await page.$$eval(
+      ".dynreg .copy code",
+      (nodes) => nodes.map((n) => n.textContent!),
+    );
+    assert.equal(endpoint, origin + "/s/demo/register");
+    const payload = JSON.parse(example);
+    assert.equal(
+      payload.grant_types[0],
+      index === 3 ? "client_credentials" : "authorization_code",
+    );
+    assert.equal(!!payload.jwks, index !== 1);
+    assert.equal(!!payload.redirect_uris, index !== 3);
+    assert.ok(
+      await page.evaluate(() => document.body.scrollWidth <= innerWidth),
+    );
+  }
+  const marks = await page.$$eval(".account .plate", (els) =>
+    els.map((e) => e.innerHTML),
+  );
+  assert.equal(marks.length, 4);
+  const login = await browser.newPage();
+  await login.setViewport({ width: 360, height: 860 });
+  await login.goto(origin + "/client");
+  await login.waitForSelector("#connect:enabled");
+  await login.click("#connect");
+  await login.waitForSelector("button[data-patient] .plate");
+  assert.deepEqual(
+    await login.$$eval("button[data-patient] .plate", (els) =>
+      els.map((e) => e.innerHTML),
+    ),
+    marks,
+  );
+  assert.ok(
+    await login.evaluate(() => document.body.scrollWidth <= innerWidth),
+  );
+  await login.close();
   await page.type("input[name=redirect]", "http://localhost:3000/callback");
   await page.click("form button");
   await page.waitForSelector(".private-link code");

@@ -235,7 +235,7 @@ test("UTC buckets merge latency histograms and count distinct apps in the rollin
     );
     installMetrics(db);
     installMetrics(db);
-    for (const ago of [2880, 2879, 60, 14, 13, 8, 7, 1, 0]) {
+    for (const ago of [20160, 20159, 2880, 2879, 60, 14, 13, 8, 7, 1, 0]) {
       const at = new Date(now - ago * 60000).toISOString();
       measure(db, origin + "/s/demo", "viewer", undefined, {
         at,
@@ -247,10 +247,27 @@ test("UTC buckets merge latency histograms and count distinct apps in the rollin
         checks: [],
       });
     }
+    db.exec("DROP TABLE activity_daily_v1");
+    installMetrics(db);
     pruneMetrics(db, now);
     expect(
       db.query("SELECT SUM(n) AS n FROM activity_counts_v1").get(),
-    ).toEqual({ n: 8 });
+    ).toEqual({ n: 10 });
+    const fortnight = snapshot(db, origin, 20160, new URLSearchParams(), now);
+    expect(fortnight.totals.requests).toBe(10);
+    expect(fortnight.bucketMinutes).toBe(1440);
+    expect(fortnight.history.reduce((n, d) => n + d.requests, 0)).toBe(11);
+    expect(Object.keys(fortnight.history[0]).sort()).toEqual([
+      "day",
+      "errors",
+      "requests",
+      "retrievals",
+      "simulated",
+    ]);
+    installMetrics(db);
+    expect(
+      snapshot(db, origin, 15, new URLSearchParams(), now).history,
+    ).toEqual(fortnight.history);
     const result = snapshot(db, origin, 2880, new URLSearchParams(), now);
     expect(result.totals).toMatchObject({
       requests: 8,

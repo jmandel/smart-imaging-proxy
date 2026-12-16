@@ -823,7 +823,8 @@ form.organizer {
   margin: 0.6em 0;
 }
 .organizer h2,
-.organizer .apps {
+.organizer .apps,
+.organizer .history {
   margin: 2rem 0 1rem;
   border-top: 1px solid var(--line);
   padding-top: 1.3rem;
@@ -982,7 +983,7 @@ a.layout-option {
   gap: 1rem;
 }
 .layout-option[aria-current] {
-  padding-inline-start: .85rem;
+  padding-inline-start: 0.85rem;
   border-left: 3px solid var(--accent);
 }
 .search-route,

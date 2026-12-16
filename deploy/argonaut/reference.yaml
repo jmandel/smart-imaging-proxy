@@ -33,6 +33,12 @@ spec:
         - name: app
           image: smart-imaging-reference:local
           env:
+            - name: ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: imaging-reference-organizer
+                  key: token
+                  optional: true
             - name: PUBLIC_ORIGIN
               value: https://imaging.argo.run
           securityContext:

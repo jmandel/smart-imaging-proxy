@@ -110,6 +110,10 @@ try {
       "SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'activity_*'",
     )
     .all()) {
+    if (name === "activity_daily_v1" || name === "activity_coverage_v1") {
+      assert.ok(db.query("SELECT count(*) AS n FROM " + name).get().n > 0);
+      continue;
+    }
     assert.equal(db.query("SELECT COUNT(*) AS n FROM " + name).get().n, 0);
   }
   db.close();

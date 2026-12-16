@@ -43,3 +43,9 @@ The route script checks for ready endpoints and updates both ingress backends. D
 - To restore the legacy stack, confirm smart-imaging is running, then run `bash deploy/argonaut/route.sh rollback`. Check the legacy homepage and /llms.txt over HTTPS.
 
 Keep both volumes. Changes made on one stack remain there after switching.
+
+## Organizer access
+
+The deployment reads the optional Secret `imaging-reference-organizer` field `token`. Use a random 32-byte value encoded as hexadecimal. Store the private link outside this checkout with owner-only permissions. Use `https://imaging.argo.run/admin#key=<value>` to open the read-only dashboard. The page removes the fragment and authenticates subsequent API requests with a bearer header. The link grants access across sandboxes.
+
+Apply a replacement Secret from a private file or standard input to rotate the key. Restart the deployment so the new pod reads the replacement. To disable organizer access, remove the Secret and restart. During a release, changing the image already replaces the pod. Verify an unauthenticated GET of /api/admin/activity returns 401 when enabled or 404 when disabled.

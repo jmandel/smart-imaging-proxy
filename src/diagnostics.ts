@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   identity,
   installMetrics,
+  historyMinutes,
   pruneMetrics,
   measure,
   snapshot,
@@ -44,7 +45,7 @@ function database(path: string) {
     CREATE TABLE IF NOT EXISTS developer_events (id INTEGER PRIMARY KEY AUTOINCREMENT, base TEXT NOT NULL, client TEXT NOT NULL, at INTEGER NOT NULL, event TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS developer_event_owner ON developer_events(base,client,at);`);
   db.query("DELETE FROM developer_events WHERE at < ?").run(
-    Date.now() - 48 * 3600000,
+    Date.now() - historyMinutes * 60000,
   );
   installMetrics(db);
   pruneMetrics(db);
@@ -252,12 +253,12 @@ const safeId = (id?: string) =>
     : undefined;
 function prune(db: Database) {
   db.query("DELETE FROM developer_events WHERE at < ?").run(
-    Date.now() - 48 * 3600000,
+    Date.now() - historyMinutes * 60000,
   );
 }
 export function adminActivity(origin: string, params: URLSearchParams) {
   const minutes = Number(params.get("minutes") ?? 15);
-  if (![15, 60, 1440, 2880].includes(minutes))
+  if (![15, 60, 1440, 2880, historyMinutes].includes(minutes))
     return json({ error: "invalid_window" }, 400);
   return json(snapshot(storage(origin), origin, minutes, params));
 }

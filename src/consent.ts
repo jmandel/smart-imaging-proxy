@@ -1,6 +1,17 @@
 import { brandIcon } from "./brand";
 import type { Config } from "./types";
 
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { AccountMark } from "../ui/art";
+const mark = (kind: Parameters<typeof AccountMark>[0]["kind"]) =>
+  renderToStaticMarkup(createElement(AccountMark, { kind }));
+const icons = {
+  patient: mark("patient"),
+  art: mark("art"),
+  empty: mark("empty"),
+  guardian: mark("guardian"),
+};
 const html = (s: string) => Bun.escapeHTML(s);
 
 // Only a random, short-lived request handle goes back through the browser.
@@ -11,8 +22,8 @@ export function consent(
   redirect: string,
 ) {
   const nonce = crypto.randomUUID();
-  const choice = (id: string, label: string) =>
-    `<button type="submit" name="patient" data-patient="${html(id)}" value="${html(id)}">${html(id)} <span>${label} →</span></button>`;
+  const choice = (kind: keyof typeof icons, id: string, label: string) =>
+    `<button type="submit" name="patient" data-patient="${html(id)}" value="${html(id)}">${icons[kind]}<strong>${html(id)}</strong> <span>${label} →</span></button>`;
   return new Response(
     `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -29,10 +40,10 @@ export function consent(
 <p>Allow <strong>${html(client)}</strong> to search and download the selected account’s studies. You’ll return to <strong>${html(new URL(redirect).origin)}</strong>.</p>
 <form method="post" action="${html(config.base)}/authorize">
 <input type="hidden" name="request" value="${requestId}">
-${choice(config.patient, config.artPatient ? "CT, MRI and chest X-rays" : "With studies")}
-${config.artPatient ? choice(config.artPatient, "Geometric test patterns · CT, MR, X-ray and RGB") : ""}
-${config.empty ? choice(config.empty, "No studies (optional test)") : ""}
-${config.guardian ? choice(config.guardian, "Guardian for " + html(config.patient)) : ""}
+${choice("patient", config.patient, config.artPatient ? "CT, MRI and chest X-rays" : "With studies")}
+${config.artPatient ? choice("art", config.artPatient, "Geometric test patterns · CT, MR, X-ray and RGB") : ""}
+${config.empty ? choice("empty", config.empty, "No studies (optional test)") : ""}
+${config.guardian ? choice("guardian", config.guardian, "Guardian for " + html(config.patient)) : ""}
 <button type="submit" name="cancel" value="1">Cancel</button>
 </form></main><div class="bands" aria-hidden="true"></div></body></html>`,
     {

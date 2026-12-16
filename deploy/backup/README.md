@@ -8,7 +8,7 @@ From the repository root, run `deploy/backup/rehearse.sh` with Bash, Bun, GnuPG 
 
 ## Daily encrypted snapshots
 
-1. Agree on a retention period and deletion procedure, an independent storage location, a recovery key custodian and an alert owner. No automatic deletion is configured. Archives contain service keys, configuration, registration records and test conditions. Restrict access accordingly. The copy excludes developer events, activity totals and coverage dates to preserve their short lifetime. Ordinary pod replacements retain activity on the original volume.
+1. Agree on a retention period and deletion procedure, an independent storage location, a recovery key custodian and an alert owner. No automatic deletion is configured. Archives contain service keys, configuration, registration records and test conditions. Restrict access accordingly. The copy excludes developer events and per-registration measurements. It preserves the coverage start and anonymous daily totals. Ordinary pod replacements retain activity on the original volume.
 2. On a separate Linux host with kubectl, Bash, GnuPG and systemd, provision the dedicated `imaging-backup` account. Give it a private backup directory on storage supporting hard links, and a restricted kubeconfig for the Argonaut context. The job reads the deployment and pod list and uses pods/exec in the app container. This is privileged access. Protect the host and kubeconfig. Import only the verified public encryption key into the account's keyring. Keep the recovery private key separately.
 3. Install `snapshot.mjs` and `backup.sh` under `/opt/imaging-backup/`, owned by root. Copy the service and timer into `/etc/systemd/system/`. Create root-readable `/etc/imaging-backup.env` with real values for these variables.
 
@@ -18,7 +18,7 @@ From the repository root, run `deploy/backup/rehearse.sh` with Bash, Bun, GnuPG 
 
 4. Run `systemctl daemon-reload` and `systemctl start imaging-backup.service`. Verify the resulting archive on the recovery host. Enable the 03:00 UTC schedule with `systemctl enable --now imaging-backup.timer` after the storage, retention and recovery arrangements are in place. Monitor failed units, free space and archive age exceeding 26 hours. A daily backup can lose up to a day of changes, longer after a failure.
 
-SQLite VACUUM INTO takes a consistent live copy under the app container's private /tmp directory. Allow scratch space for the database and SQLite journaling. The job removes activity from the copy, verifies integrity and streams bytes into GnuPG on the backup host. Only successful pipelines publish a dated archive. Check scratch space after interrupted jobs. Never copy a live SQLite file directly.
+SQLite VACUUM INTO takes a consistent live copy under the app container's private /tmp directory. Allow scratch space for the database and SQLite journaling. The job removes detailed activity from the copy, verifies integrity and streams bytes into GnuPG on the backup host. Only successful pipelines publish a dated archive. Check scratch space after interrupted jobs. Never copy a live SQLite file directly.
 
 ## Restore, migrate and roll back
 

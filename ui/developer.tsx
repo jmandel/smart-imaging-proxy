@@ -374,7 +374,7 @@ function LiveActivity({
       </div>
       <p>
         {updated && "Last updated " + updated.toLocaleTimeString() + " · "}Up to
-        100 requests from the last 48 hours.
+        100 requests from the last 14 days.
       </p>
       {retry && (
         <p role="status">

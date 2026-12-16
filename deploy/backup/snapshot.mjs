@@ -22,6 +22,8 @@ try {
         "SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'activity_*'",
       )
       .all()) {
+      if (name === "activity_daily_v1" || name === "activity_coverage_v1")
+        continue;
       if (!/^activity_[a-z0-9_]+$/.test(name))
         throw Error("Unexpected activity table");
       copy.exec("DELETE FROM " + name);

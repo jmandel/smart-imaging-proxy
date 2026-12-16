@@ -797,3 +797,42 @@ main details:not(.trace, .call) > summary {
     font-size: 0.9rem;
   }
 }
+.account-page button[data-patient] {
+  display: grid;
+  grid-template-columns: 2.25rem auto 1fr;
+  align-items: center;
+  gap: 0.3rem 0.9rem;
+  overflow-wrap: anywhere;
+}
+.account-page button[data-patient] span {
+  text-align: right;
+}
+.account-page button .plate {
+  width: 100%;
+  height: auto;
+}
+@media (max-width: 580px) {
+  .account-page button[data-patient] {
+    grid-template-columns: 2rem minmax(0, 1fr);
+  }
+  .account-page button .plate {
+    grid-row: span 2;
+  }
+  .account-page button[data-patient] span {
+    text-align: left;
+    grid-column: 2;
+  }
+}
+.dynreg {
+  margin: 1rem 0;
+  padding: 0.85rem 0;
+  border-block: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.dynreg summary {
+  color: var(--accent);
+}
+.dynreg .copy code {
+  white-space: pre-wrap;
+  text-align: left;
+}

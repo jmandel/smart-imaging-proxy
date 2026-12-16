@@ -1,7 +1,7 @@
 import { SearchRoute } from "./routes";
 import { Admin } from "./admin";
 import { Footer } from "./footer";
-import { Edition, Plate } from "./art";
+import { Edition, AccountMark } from "./art";
 import { save as remember } from "./saved";
 import { Interop } from "./interop";
 import { Instructions, ServiceFields, Reading } from "./setup";
@@ -13,9 +13,11 @@ import { useState, useEffect, type FormEvent } from "react";
 import { create } from "zustand";
 
 const missing = !!document.querySelector("#root>main");
-const { pathname, search, hash } = location;
+const { pathname, search } = location;
 const query = new URLSearchParams(search);
-const fragment = new URLSearchParams(hash.slice(1));
+const fragment = new URLSearchParams(
+  pathname === "/admin" ? "" : location.hash.slice(1),
+);
 const id = query.get("id");
 const credential = fragment.get("key");
 const debug = fragment.get("debug");
@@ -68,6 +70,17 @@ function Client({ data: d }: { data: any }) {
     return (
       <Developer base={d.base} clinicalBase={d.clinicalBase} secret={secret} />
     );
+  const registrationBody = (
+    name: string,
+    redirect: string,
+    jwks?: unknown,
+  ) => ({
+    client_name: name,
+    grant_types: [backend ? "client_credentials" : "authorization_code"],
+    token_endpoint_auth_method: signed ? "private_key_jwt" : "none",
+    redirect_uris: backend ? undefined : [redirect],
+    jwks: signed ? jwks : undefined,
+  });
   const register = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const v = Object.fromEntries(new FormData(e.currentTarget));
@@ -89,16 +102,11 @@ function Client({ data: d }: { data: any }) {
           );
         }
       }
-      const body = {
-        grant_types: [backend ? "client_credentials" : "authorization_code"],
-        token_endpoint_auth_method: signed ? "private_key_jwt" : "none",
-        redirect_uris: backend ? undefined : [v.redirect],
-        jwks,
-      };
-      const result = await request(d.registration, "POST", {
-        ...body,
-        client_name: v.name,
-      });
+      const result = await request(
+        d.registration,
+        "POST",
+        registrationBody(String(v.name), String(v.redirect), jwks),
+      );
       if (result.debug_key)
         remember({
           kind: "client",
@@ -201,35 +209,90 @@ function Client({ data: d }: { data: any }) {
                 )}
               </p>
             ) : (
-              <form onSubmit={register}>
-                <label>
-                  App name
-                  <input name="name" defaultValue="My imaging app" required />
-                </label>
-                {!backend && (
+              <>
+                <details className="dynreg">
+                  <summary>Dynamic registration via API</summary>
+                  <p>
+                    This form uses the same API for public apps, confidential
+                    apps and backend services. Send a JSON POST to the{" "}
+                    <code>registration_endpoint</code> in SMART discovery.
+                  </p>
+                  <Copy value={d.registration} />
+                  <p>
+                    Example for{" "}
+                    {backend
+                      ? "a backend service"
+                      : signed
+                        ? "a confidential app"
+                        : "a public app"}
+                    .{" "}
+                    {signed && "Replace the example key with your public JWK. "}
+                    {!backend && "Use your app’s redirect URL."}
+                  </p>
+                  <Copy
+                    value={JSON.stringify(
+                      registrationBody(
+                        "My imaging app",
+                        "http://localhost:3000/callback",
+                        {
+                          keys: [
+                            {
+                              kty: "EC",
+                              crv: "P-256",
+                              kid: "key-1",
+                              x: "<public x>",
+                              y: "<public y>",
+                            },
+                          ],
+                        },
+                      ),
+                      null,
+                      2,
+                    )}
+                  />
+                  <p>
+                    The response includes your <code>client_id</code> and a
+                    private <code>debug_key</code> for request activity and test
+                    conditions.
+                  </p>
+                  <a href="/guides/client.txt" target="_blank" rel="noreferrer">
+                    API guide ↗
+                  </a>
+                </details>
+                <form onSubmit={register}>
                   <label>
-                    Redirect URL (HTTPS or loopback)
-                    <input
-                      required
-                      type="url"
-                      name="redirect"
-                      placeholder="http://localhost:3000/callback"
-                    />
+                    App name
+                    <input name="name" defaultValue="My imaging app" required />
                   </label>
-                )}
-                {signed && (
-                  <label>
-                    Public JWKS with key IDs (ES256 or RS384)
-                    <textarea required name="keys" placeholder='{"keys":[…]}' />
-                    <span className="hint">
-                      Keep the private key on your server.
-                    </span>
-                  </label>
-                )}
-                <button className="primary" disabled={busy}>
-                  Get client ID
-                </button>
-              </form>
+                  {!backend && (
+                    <label>
+                      Redirect URL (HTTPS or loopback)
+                      <input
+                        required
+                        type="url"
+                        name="redirect"
+                        placeholder="http://localhost:3000/callback"
+                      />
+                    </label>
+                  )}
+                  {signed && (
+                    <label>
+                      Public JWKS with key IDs (ES256, ES384 or RS384)
+                      <textarea
+                        required
+                        name="keys"
+                        placeholder='{"keys":[…]}'
+                      />
+                      <span className="hint">
+                        Keep the private key on your server.
+                      </span>
+                    </label>
+                  )}
+                  <button className="primary" disabled={busy}>
+                    Get client ID
+                  </button>
+                </form>
+              </>
             )}
             {error && <p role="alert">{error}</p>}
             <p className="hint">
@@ -251,7 +314,7 @@ function Client({ data: d }: { data: any }) {
                 : "Sample patient"}
             </h2>
             <div className="account">
-              <Plate index={0} compact />
+              <AccountMark kind="patient" />
               <b>
                 {d.mode === "complete" && "Sam · "}
                 {d.patient}
@@ -273,14 +336,14 @@ function Client({ data: d }: { data: any }) {
             </div>
             {d.artPatient && (
               <div className="account">
-                <Plate index={2} compact />
+                <AccountMark kind="art" />
                 <b>Art · {d.artPatient}</b>
                 <span>Geometric test patterns · CT, MR, X-ray and RGB</span>
               </div>
             )}
             {d.empty && !backend && (
               <div className="account empty">
-                <Plate index={3} compact />
+                <AccountMark kind="empty" />
                 <b>
                   {d.mode === "complete" && "Robin · "}
                   {d.empty}
@@ -289,10 +352,14 @@ function Client({ data: d }: { data: any }) {
               </div>
             )}
             {!backend && d.mode === "complete" && (
-              <p>
-                Request <code>openid fhirUser</code> to try Sam’s guardian
-                account. It can access only the CT.
-              </p>
+              <div className="account">
+                <AccountMark kind="guardian" />
+                <b>Sam’s guardian · sam-guardian</b>
+                <span>
+                  Request <code>openid fhirUser</code> for access to Sam’s CT
+                  only.
+                </span>
+              </div>
             )}
             <a className="primary" href={clientUrl}>
               Open reference client →

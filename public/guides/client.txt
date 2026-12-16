@@ -10,7 +10,7 @@ Read [the sample client source]($ORIGIN/examples/imaging-check.mjs) as a walkthr
 
 ## Register an app
 
-Let S = $ORIGIN/s/demo and C = S/fhir. GET C/.well-known/smart-configuration. Use the returned endpoints. Keep the clinical FHIR base path when appending the discovery suffix. Test other setups using their own clinicalBase from GET S/info. For the reference issuer, POST JSON to S/register. Choose one body.
+Let S = $ORIGIN/s/demo and C = S/fhir. GET C/.well-known/smart-configuration. Use the returned endpoints. Keep the clinical FHIR base path when appending the discovery suffix. Test other setups using their own clinicalBase from GET S/info. The reference issuer supports dynamic registration for all three app types. POST JSON to registration_endpoint (S/register). Choose one body.
 
     {"client_name":"Example app","grant_types":["authorization_code"],"token_endpoint_auth_method":"none","redirect_uris":["http://localhost:3000/callback"]}
     {"client_name":"Example confidential app","grant_types":["authorization_code"],"token_endpoint_auth_method":"private_key_jwt","redirect_uris":["http://localhost:3000/callback"],"jwks":{"keys":[{"kid":"k1","alg":"ES256","kty":"EC","crv":"P-256","x":"<public-x>","y":"<public-y>"}]}}

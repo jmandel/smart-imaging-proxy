@@ -37,7 +37,7 @@ const call = (
     base,
   );
 
-test("SQLite console recovery, hashed keys, redaction and 48h retention after downtime", async () => {
+test("SQLite console recovery, hashed keys, redaction and 14-day retention after downtime", async () => {
   const dir = mkdtempSync(join(tmpdir(), "smart-diagnostics-")),
     path = join(dir, "state.sqlite"),
     base = "http://localhost:48801/s/test";
@@ -84,13 +84,18 @@ test("SQLite console recovery, hashed keys, redaction and 48h retention after do
     expect(stored.digest).toHaveLength(64);
     sql
       .query("UPDATE developer_events SET at=?")
-      .run(Date.now() - 49 * 3600000);
+      .run(Date.now() - 337 * 3600000);
+    sql
+      .query(
+        "UPDATE developer_events SET at=? WHERE id=(SELECT MAX(id) FROM developer_events)",
+      )
+      .run(Date.now() - 13 * 86400000);
     sql.close();
     expect(readFileSync(path).includes(Buffer.from(key))).toBe(false);
     close = openDiagnostics(path);
     bindDiagnostics(base, close);
     data = await (await call(base, key)).json();
-    expect(data.events).toEqual([]);
+    expect(data.events).toHaveLength(1);
     expect(data.registration).toEqual(registration);
     expect(consume(base, "client-a", "search")).toBe("503");
     expect(consume(base, "client-a", "search")).toBeUndefined();

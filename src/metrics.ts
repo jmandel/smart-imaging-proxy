@@ -3,6 +3,15 @@ import type { Database } from "bun:sqlite";
 import type { Registration } from "./diagnostics";
 
 const minute = 60000;
+export const historyMinutes = 14 * 1440;
+type Day = {
+  day: string;
+  requests: number;
+  retrievals: number;
+  errors: number;
+  simulated: number;
+};
+
 const iso = (at: number) => new Date(at).toISOString();
 const latencyBounds = [
   1, 5, 10, 25, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 30000, 60000,
@@ -15,14 +24,24 @@ export function installMetrics(db: Database) {
    simulated INTEGER, latency INTEGER, n INTEGER NOT NULL, lastAt INTEGER NOT NULL,
    PRIMARY KEY(minute,sandbox,client,mode,operation,outcome,simulated,latency)
  ) WITHOUT ROWID;
+ CREATE TABLE IF NOT EXISTS activity_daily_v1(
+   day TEXT PRIMARY KEY, requests INTEGER, retrievals INTEGER, errors INTEGER, simulated INTEGER
+ ) WITHOUT ROWID;
  CREATE INDEX IF NOT EXISTS developer_event_age ON developer_events(at);`);
+  // Seed once from measurements available at upgrade, before pruning.
+  if (!db.query("SELECT 1 FROM activity_daily_v1 LIMIT 1").get())
+    db.exec(`INSERT INTO activity_daily_v1
+   SELECT date(minute*60,'unixepoch'),sum(n),
+   sum(CASE WHEN operation='retrieval' AND outcome='success' THEN n ELSE 0 END),
+   sum(CASE WHEN simulated=0 AND outcome IN ('client','server','upstream') THEN n ELSE 0 END),
+   sum(n*simulated) FROM activity_counts_v1 GROUP BY 1`);
   db.query("INSERT OR IGNORE INTO activity_coverage_v1 VALUES(1,?)").run(
     Date.now(),
   );
 }
 export function pruneMetrics(db: Database, now = Date.now()) {
   db.query("DELETE FROM activity_counts_v1 WHERE minute < ?").run(
-    Math.floor(now / minute) - 2879,
+    Math.floor(now / minute) - historyMinutes + 1,
   );
 }
 const alias = (base: string, id: string) =>
@@ -129,6 +148,18 @@ export function measure(
             ? "success"
             : "other";
   const at = Date.parse(e.at);
+  // Same write transaction as the minute bucket. No identifiers survive pruning.
+  db.query(
+    `INSERT INTO activity_daily_v1 VALUES(?,1,?,?,?)
+  ON CONFLICT(day) DO UPDATE SET requests=requests+1,
+  retrievals=retrievals+excluded.retrievals, errors=errors+excluded.errors,
+  simulated=simulated+excluded.simulated`,
+  ).run(
+    e.at.slice(0, 10),
+    Number(operation === "retrieval" && success),
+    Number(!e.condition && e.status >= 400),
+    Number(!!e.condition),
+  );
   db.query(
     `INSERT INTO activity_counts_v1 VALUES(?,?,?,?,?,?,?,?,1,?)
  ON CONFLICT DO UPDATE SET n=n+1,lastAt=max(lastAt,excluded.lastAt)`,
@@ -242,7 +273,7 @@ export function snapshot(
   now = Date.now(),
 ) {
   const start = Math.floor(now / minute) - minutes + 1,
-    bucketMinutes = minutes <= 60 ? 1 : 60;
+    bucketMinutes = minutes <= 60 ? 1 : minutes <= 2880 ? 60 : 1440;
   const bucketIndex = (m: number) => Math.floor(m / bucketMinutes);
   const series = Array.from(
     { length: bucketIndex(start + minutes - 1) - bucketIndex(start) + 1 },
@@ -393,6 +424,9 @@ export function snapshot(
     events.push(entry);
   }
   return {
+    history: db
+      .query("SELECT * FROM activity_daily_v1 ORDER BY day DESC")
+      .all() as Day[],
     asOf: iso(now),
     coverageStart: iso(coverage.started),
     from: iso(start * minute),

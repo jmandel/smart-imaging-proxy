@@ -33,13 +33,15 @@ const series = <T,>(n: number, draw: (i: number) => T) =>
 // Four construction rules: concentric arcs, folded lines, projections and contours.
 export function Plate({
   index,
+  fixedSeed,
   compact = false,
 }: {
   index: number;
+  fixedSeed?: number;
   compact?: boolean;
 }) {
   const { seed } = useContext(Print);
-  const roll = random(seed ^ Math.imul(index + 1, 0x9e3779b9));
+  const roll = random((fixedSeed ?? seed) ^ Math.imul(index + 1, 0x9e3779b9));
   const weight = compact ? 5 : 2.6;
   const step = compact ? 13 : 7.2;
   const shift = roll() * 26 - 13;
@@ -246,4 +248,10 @@ export function SlicePrint() {
       })}
     </svg>
   );
+}
+
+// Account marks stay stable across pages and print redraws.
+const accountPatterns = { patient: 0, guardian: 1, art: 2, empty: 3 };
+export function AccountMark({ kind }: { kind: keyof typeof accountPatterns }) {
+  return <Plate index={accountPatterns[kind]} fixedSeed={17} compact />;
 }
