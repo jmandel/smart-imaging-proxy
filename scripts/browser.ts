@@ -98,8 +98,11 @@ async function checkPatientChoice(page: Page, origin: string) {
 
 async function verifyCheckLinks(page: Page, selector: string) {
   const toggle = ".check-report .explain-toggle input";
-  assert.equal(await page.$(".check-explanation"), null);
-  await page.click(toggle);
+  assert.ok(await page.$(toggle + ":checked"));
+  assert.equal(await page.$(".check-info"), null);
+  assert.ok(
+    await page.$('.explain-controls a[href="/conformance"][target="_blank"]'),
+  );
   await page.waitForSelector(".check-explanation");
   assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
   const missing = await page.evaluate(async (selector) => {
@@ -109,21 +112,14 @@ async function verifyCheckLinks(page: Page, selector: string) {
     if (!rows.length) return ["No report rows"];
     return rows
       .filter((row) => {
-        const a = row.querySelector<HTMLAnchorElement>("a.check-info");
-        const section = a && guide.getElementById(a.hash.slice(1));
         const note = row
           .closest("tr, dl > div")
           ?.querySelector(".check-explanation");
         return (
-          !note?.textContent?.includes(
-            section?.querySelector("p")?.textContent || "missing",
-          ) ||
           !note?.querySelector('a[href^="https://"]') ||
-          !a ||
-          a.target !== "_blank" ||
-          a.pathname !== "/conformance" ||
-          !section?.querySelector('a[href^="https://"]') ||
-          !section.querySelector("p")
+          !Array.from(guide.querySelectorAll("article p")).some(
+            (p) => p.textContent && note.textContent?.includes(p.textContent),
+          )
         );
       })
       .map((row) => row.textContent);
@@ -131,6 +127,8 @@ async function verifyCheckLinks(page: Page, selector: string) {
   assert.deepEqual(missing, []);
   await page.click(toggle);
   await page.waitForSelector(".check-explanation", { hidden: true });
+  await page.click(toggle);
+  await page.waitForSelector(".check-explanation");
 }
 async function checkReport(page: Page, total: number) {
   const panel = ".workflow-checks";

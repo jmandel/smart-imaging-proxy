@@ -1,4 +1,4 @@
-import { CheckInfo, Explanation, ExplanationToggle } from "./check-info";
+import { Explanation, ExplanationToggle } from "./check-info";
 import { useState } from "react";
 import { reportText, type Finding } from "../src/checks";
 
@@ -9,7 +9,7 @@ export function CheckReport({
   title: string;
   findings: Finding[];
 }) {
-  const [explain, setExplain] = useState(false);
+  const [explain, setExplain] = useState(true);
   const [copy, setCopy] = useState("");
   const text = reportText(title, findings);
   return (
@@ -21,7 +21,6 @@ export function CheckReport({
             <dt>
               {f.review ? "Review · " : ""}
               {f.title}
-              <CheckInfo title={f.title} app />
             </dt>
             <dd>
               {f.detail}

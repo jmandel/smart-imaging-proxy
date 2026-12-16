@@ -852,18 +852,12 @@ main details:not(.trace, .call) > summary {
   display: block;
   margin-top: 0.2rem;
 }
-.check-info {
-  display: inline-grid;
-  place-items: center;
-  vertical-align: middle;
-  width: 1.6rem;
-  height: 1.6rem;
-  margin-block: -0.25rem;
-  border-radius: 50%;
-}
-.check-info:is(:hover, :focus-visible) {
-  background: var(--accent);
-  color: var(--panel);
+.explain-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 1rem;
+  font-size: 0.9rem;
 }
 .check-guide main > p {
   max-width: 72ch;

@@ -1,5 +1,4 @@
 import { explanation } from "../src/conformance";
-import { checkLink } from "../src/check-link";
 import { areas, outcomes, type Row } from "./payload-checks";
 export type Snapshot = {
   server: string;
@@ -93,7 +92,7 @@ export async function loadReport(hash: string): Promise<Snapshot> {
   });
   return { server, at, mode, rows };
 }
-export function saveHTML(s: Snapshot, explain = false) {
+export function saveHTML(s: Snapshot, explain = true) {
   const doc = document.implementation.createHTMLDocument(
     "SMART Imaging · Server conformance report",
   );
@@ -122,7 +121,12 @@ export function saveHTML(s: Snapshot, explain = false) {
   const label = doc.createElement("label");
   label.htmlFor = toggle.id;
   label.textContent = "Show explanations";
-  doc.body.append(toggle, label);
+  const guideLink = doc.createElement("a");
+  guideLink.href = new URL("/conformance", location.origin).href;
+  guideLink.target = "_blank";
+  guideLink.rel = "noopener noreferrer";
+  guideLink.textContent = "Check guide ↗";
+  doc.body.append(toggle, label, " · ", guideLink);
   for (const area of areas) {
     add("h2", area);
     const table = doc.createElement("table");
@@ -138,12 +142,6 @@ export function saveHTML(s: Snapshot, explain = false) {
       const tr = body.insertRow();
       for (const text of [r.title, r.level, r.result, r.source, r.detail])
         tr.insertCell().textContent = text;
-      const info = doc.createElement("a");
-      info.href = new URL(checkLink(r.title), location.origin).href;
-      info.target = "_blank";
-      info.rel = "noopener noreferrer";
-      info.textContent = "About this check ↗";
-      tr.cells[0].append(doc.createElement("br"), info);
       const guide = explanation(r.title);
       if (!guide) continue;
       const note = doc.createElement("aside");

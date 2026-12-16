@@ -1,4 +1,4 @@
-import { CheckInfo, Explanation, ExplanationToggle } from "./check-info";
+import { Explanation, ExplanationToggle } from "./check-info";
 import { useState, useEffect } from "react";
 import { areas, outcomes, type Row } from "./payload-checks";
 import { plainText, saveHTML, shareURL, type Snapshot } from "./report-data";
@@ -113,7 +113,6 @@ function Table({
             <tr key={i} data-result={r.result} data-level={r.level}>
               <th scope="row">
                 {r.title}
-                <CheckInfo title={r.title} />
                 {r.level !== "Check" && <small>{r.level}</small>}
               </th>
               <td>
@@ -158,7 +157,7 @@ export function ServerReport({
   standalone = false,
   inspect,
 }: Props) {
-  const [explain, setExplain] = useState(false);
+  const [explain, setExplain] = useState(true);
   const [query, search] = useState(""),
     [area, choose] = useState("All areas"),
     [result, filter] = useState("All"),
