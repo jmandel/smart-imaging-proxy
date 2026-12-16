@@ -36,6 +36,23 @@ export async function checkServices(browser: Browser, origin: string) {
         await page.evaluate(() => document.body.scrollWidth <= innerWidth),
         true,
       );
+      const archiveButton = ".role-options button:last-child";
+      const imagingButton = ".role-options button:nth-child(3)";
+      const archiveState = () =>
+        page.$eval(archiveButton, (el) => [
+          el.getAttribute("aria-pressed"),
+          (el as HTMLButtonElement).disabled,
+        ]);
+      assert.deepEqual(await archiveState(), [
+        String(imaging || archive),
+        imaging,
+      ]);
+      if (imaging) {
+        await page.click(imagingButton);
+        assert.deepEqual(await archiveState(), [String(archive), false]);
+        await page.click(imagingButton);
+        assert.deepEqual(await archiveState(), ["true", true]);
+      }
       if (!mode || mode === "client") {
         assert.equal(
           await page.$eval(

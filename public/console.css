@@ -171,6 +171,21 @@ main .access-hero h1 {
   color: var(--ink);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
+.role-options button[aria-pressed="true"]:disabled {
+  background: var(--tint);
+  border-color: var(--rule);
+  border-style: dashed;
+  box-shadow: none;
+  cursor: default;
+  color: var(--text);
+}
+.role-options button:disabled .role-box {
+  opacity: 0.55;
+}
+.role-options button[aria-pressed="true"]:disabled em {
+  color: var(--text);
+  font-weight: 500;
+}
 .role-options em {
   display: block;
   font-size: 0.84rem;

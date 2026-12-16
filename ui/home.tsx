@@ -19,13 +19,6 @@ export function Selector({
 }) {
   const mode = modeFor(picked);
   const [auth, ehr, imaging, archive] = roles.map((r) => picked.includes(r));
-  const owner = (role: string) =>
-    picked.includes(role)
-      ? "Your team"
-      : role === "archive" && picked.includes("external-imaging")
-        ? "Via imaging server"
-        : "Reference";
-
   return (
     <section className="picker">
       <div>
@@ -36,12 +29,15 @@ export function Selector({
         </p>
         <div className="role-options">
           {roles.map((role, i) => {
-            const selected = picked.includes(role);
+            const implied = role === "archive" && imaging;
+            const selected = implied || picked.includes(role);
             return (
               <button
                 type="button"
                 key={role}
                 aria-pressed={selected}
+                disabled={implied}
+                aria-describedby={implied ? "dicomweb-note" : undefined}
                 onClick={() =>
                   change(
                     selected
@@ -55,7 +51,13 @@ export function Selector({
                 </span>
                 <span>
                   {names[i]}
-                  <em>{selected ? "✓ Your team" : owner(role)}</em>
+                  <em>
+                    {implied
+                      ? "Via Imaging FHIR"
+                      : selected
+                        ? "Your team"
+                        : "Reference"}
+                  </em>
                 </span>
               </button>
             );
@@ -125,11 +127,11 @@ export function Selector({
           </a>
         ) : null}
       </div>
-      {picked.includes("external-imaging") && (
-        <p className="picker-note">
-          {picked.includes("archive")
-            ? "Connect your imaging server directly to your DICOMweb archive."
-            : "Publish a working DICOMweb address with each imaging study. Sample files are available during setup."}
+      {imaging && (
+        <p className="picker-note" id="dicomweb-note">
+          Each study from your Imaging FHIR server must link to a working
+          DICOMweb endpoint. To connect an archive to our imaging server
+          instead, deselect Imaging FHIR.
         </p>
       )}
     </section>
