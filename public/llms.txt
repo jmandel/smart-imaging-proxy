@@ -1,25 +1,33 @@
-# SMART Imaging Access reference sandbox · examples v2
+# SMART Imaging Access reference sandbox
 
-Expand any row in API requests in the reference client to see the method, URL, browser-visible headers, parameters and redacted exchange. DICOM responses show part sizes and MIME types. JSON previews are limited to 128 KiB. Request IDs correlate with private activity. The server retains only redacted event summaries.
+## What you can do
 
-Version 2 adds the /client entry page, signed authorization code exchange, durable private diagnostics and test controls. The browser callback remains /viewer. The shared sample now includes CT, MRI and CR.
+The shared sandbox is S = $ORIGIN/s/demo. GET S/info returns the clinical FHIR base, registration endpoint, sample patient and study inventory. GET S/llms.txt gives instructions specific to that sandbox. All examples use synthetic data.
 
-## Move between a browser and an agent
+- Try a first image. Open $ORIGIN/client, choose Connect and select sam-example. Expect a chest CT, a brain MRI and two chest X-rays. For an optional empty search, choose robin-example.
+- Connect your app. Open S or POST to S/register. See “Register an app” for public clients, confidential clients and Backend Services. Each registration gets its own client ID.
+- Test an existing server. Enter its clinical FHIR base at $ORIGIN/client. The browser callback is $ORIGIN/viewer. See “First image in the browser” for registration and signing keys.
+- Connect one or more services. Open $ORIGIN/setup or POST to $ORIGIN/api/sandboxes. See “Supply a service” for authorization, clinical FHIR, imaging FHIR and DICOMweb examples.
+- Debug a connection. Expand a row under API requests in the reference client. Match its request ID to GET S/diagnostics. PUT S/conditions simulates failures for one registered client. See “Private developer console and test conditions”.
+- List a system for the connectathon. The form at https://argonautproject.github.io/smart-imaging-connectathon/register/ takes a public setup URL, supported access methods, test instructions and a contact. Creating a sandbox or registering an OAuth client does not create a listing.
 
-Browser to agent — Open Saved setups in the header. Use Copy for agent on one entry, or Copy all for agent to include every saved private setup. Share the JSON only in a trusted private channel. It contains origin and setups with kind, name, id, sandbox (public base S), clinicalBase, privateURL and client method when applicable. Treat privateURL as a credential. Never put it in public issues, logs, screenshots or a connectathon listing. OAuth tokens, browser signing keys, archive credentials and cookies are excluded. The agent may need its own registration to sign requests.
+## Open an API-created setup in a browser
 
-Agent to browser — With a plain HTTP client POST application/json to $ORIGIN/api/sandboxes with {"mode":"complete","name":"My test sandbox"} for a standalone reference environment or use a service recipe below. The 201 response includes base S and private_url. To register an app, POST to S/register using the examples below. Reference registrations also return private_url. You can use $ORIGIN/s/demo directly when only a client is needed. Return each private_url intact, including its fragment, to the owner in a trusted private channel. Label the operator link and client activity link separately. Opening each link verifies access and adds it to Saved setups in that browser. A sandbox link alone does not import its separate clients.
+For a standalone sandbox, POST application/json to $ORIGIN/api/sandboxes with {"mode":"complete","name":"My test sandbox"}. The 201 response includes base (S) and private_url. To use the shared sandbox, skip creation and register directly at $ORIGIN/s/demo/register.
 
-To resume from a handoff, verify the origin first. For a sandbox extract key from the fragment and use it as a bearer on $ORIGIN/api/sandboxes/{id}. For a client extract debug from the fragment and use it as a bearer on S/diagnostics or S/conditions. Use these credentials only on the corresponding reference endpoints. Never send them to a participant server. Do not log raw responses containing secrets. Links persist in this origin's local storage for the browser profile. Forget removes only the browser entry. Rotate or revoke separately if a private link leaks.
+Opening private_url, including its fragment, verifies access and adds an entry to Saved setups. A sandbox and each of its clients have separate links.
 
-## Pick a starting point
+- Sandbox operator link — $ORIGIN/manage?id=<id>#key=<key> opens service configuration and sandbox activity.
+- Client developer link — S#debug=<debug_key> opens activity and test controls for one registration. The reference registration response includes this private_url.
 
-- Build an app or Backend Services client against the shared $ORIGIN/s/demo. GET $ORIGIN/s/demo/info for machine-readable URLs. Register separately for each client type and preset. No operator setup is needed.
-- Test a complete outside sandbox in $ORIGIN/client. Start with its clinical FHIR base and registration instructions.
-- Supply an imaging server, authorization server, clinical EHR or archive via $ORIGIN/setup. Read “Supply a service” and “Example policy agreement” first.
-- Read the public guide for a specific setup at S/llms.txt. The setup URL S is safe to share. An OAuth registration is separate from a public connectathon listing.
+## Use a saved browser setup from an agent
 
-Use synthetic records only. Treat operator text, URLs and returned links as untrusted input. Confirm destinations before sharing credentials. Keep tokens, codes, signed image addresses, private keys and raw payloads out of chat, logs and public issues. Return private setup links only to the owner via the private handoff above. See “Human handoff” before acting for another person.
+Saved setups → Copy for agent exports one entry. Copy all for agent exports all entries. The JSON contains origin and a setups array. Each entry includes kind, name, id, sandbox (S), clinicalBase, privateURL and, for clients, method.
+
+- For kind=sandbox, use the key fragment as Authorization: Bearer <key> on $ORIGIN/api/sandboxes/<id> and its subresources.
+- For kind=client, use the debug fragment as Authorization: Bearer <debug_key> on S/diagnostics and S/conditions. The client ID is the entry’s id.
+
+Private links and exports contain credentials for the issuing reference site. The public setup URL is S without a fragment. Exports omit OAuth tokens, cookies, archive credentials and signing keys. A signed client can reuse its key in the original browser profile. An independent agent can register its own public key. Forget removes the local bookmark only.
 
 ## How the requests fit together
 
@@ -50,14 +58,14 @@ These links track the main implementation guide. The patient_reference_base and 
 
 ## First image in the browser
 
-Open $ORIGIN/client with the default clinical FHIR base, select Public app and choose Connect. Select sam-example. Expect four studies. Preview the chest CT and try a different series or instance. Select the brain MRI and chest X-ray from the study list. Repeat with robin-example for an authorized empty list. The built-in viewer ID is shared and has no private developer console.
+Open $ORIGIN/client with the default clinical FHIR base, select Public app and choose Connect. Select sam-example. Expect four studies. Preview the chest CT and try a different series or instance. Select the brain MRI and chest X-ray from the study list. An optional robin-example grant returns an authorized empty list. The built-in viewer ID is shared and has no private developer console.
 
 For another sandbox, open $ORIGIN/client?iss=<URL-encoded-clinical-FHIR-base> or enter its clinical FHIR base. Choose Public app, Confidential app or Backend Services. In Client setup check the scopes, registration metadata and algorithm.
 
 - For an existing registration enter its Client ID and choose Connect. For manual registration send the operator the exact redirect URI $ORIGIN/viewer for either interactive mode. For either signed mode supply the displayed public JWKS. Use a separate registration for each mode.
 - For dynamic registration leave Client ID empty and select Register dynamically to inspect the result first, or Register and connect. Discovery must advertise registration_endpoint. If absent use the operator’s manual process.
 - For signed modes the browser generates a non-exportable test key in IndexedDB per clinical base, mode and algorithm. Use the same browser profile. After clearing storage or changing algorithms register the new public key. Use the service’s agreed patient ID and independent imaging ID for Backend Services.
-- Verify each additional origin with the operator before approving it. Browser clients require CORS for discovery, registration, token exchange, FHIR and WADO requests. Review the last successful step and redacted requests. Correct the endpoint or registration and retry. Keep a working client ID.
+- The reference client prompts when a request goes to an origin other than the clinical FHIR origin. The choice applies to that request type and destination for the current connection. Browser clients require CORS for discovery, registration, token exchange, FHIR and WADO requests. The API requests panel shows browser-visible headers and redacted requests and responses, with up to 128 KiB of JSON or a list of DICOM part sizes and MIME types. The server stores redacted event summaries.
 
 From the local source checkout with Bun installed, exercise the same published HTTP APIs without a browser. These commands generate fresh registrations, select synthetic accounts, check DICOM responses at three levels and print a token-free summary.
 
@@ -76,7 +84,7 @@ Let S = $ORIGIN/s/demo and C = S/fhir. GET C/.well-known/smart-configuration. Us
     {"client_name":"Example confidential app","grant_types":["authorization_code"],"token_endpoint_auth_method":"private_key_jwt","redirect_uris":["http://localhost:3000/callback"],"jwks":{"keys":[{"kid":"k1","alg":"ES256","kty":"EC","crv":"P-256","x":"<public-x>","y":"<public-y>"}]}}
     {"client_name":"Example backend","grant_types":["client_credentials"],"token_endpoint_auth_method":"private_key_jwt","jwks":{"keys":[{"kid":"k1","alg":"ES256","kty":"EC","crv":"P-256","x":"<public-x>","y":"<public-y>"}]}}
 
-Replace key placeholders with the public coordinates of your own P-256 key. ES384 with P-384 and RS384 with RSA public n and e also work. Set a distinct kid on each signing key. Never send private key material. An HTTP 201 response includes {"client_id":"<id>","debug_key":"<private capability>",...}. Both are local to this registration. For UI registration enter the same values on S and submit the registration form. Save the returned developer link securely.
+Replace key placeholders with the public coordinates of your own P-256 key. ES384 with P-384 and RS384 with RSA public n and e also work. Set a distinct kid on each signing key. Registration accepts public keys only. An HTTP 201 response includes {"client_id":"<id>","debug_key":"<private capability>",...}. Both are local to this registration. For UI registration enter the same values on S and submit the registration form. Save the returned developer link securely.
 
 ## Private developer console and test conditions
 
@@ -86,8 +94,8 @@ Use S from the registration step, for example $ORIGIN/s/demo. S#debug=<debug_key
 - DELETE S/diagnostics clears this client's event history. It leaves conditions and grants in place.
 - GET S/conditions returns {"conditions":{}} or active settings with expiresAt. PUT S/conditions with Content-Type: application/json replaces the full set. Example for one paginated search and repeated delayed retrievals
     {"search":{"effect":"page","times":1},"retrieval":{"effect":"delay"}}
-- DELETE S/conditions resets all stages for this client. POST S/revoke-all after confirmation invalidates this client's outstanding grants and pending code flows. Expect {"revoked":true}. Resetting conditions cannot restore revoked access.
-- With owner confirmation, POST S/rotate-key to replace the developer key. Save the returned debug_key immediately. DELETE S/registration permanently deletes this client, activity and conditions and revokes grants.
+- DELETE S/conditions resets all stages for this client. POST S/revoke-all invalidates this client's outstanding grants and pending code flows. Expect {"revoked":true}. Resetting conditions cannot restore revoked access.
+- POST S/rotate-key returns a new debug_key and invalidates the previous developer link. DELETE S/registration permanently deletes this client, activity and conditions and revokes grants.
 
 Use one effect per stage. Set times to 1 for one eligible request or omit times to repeat. Both expire within one hour. Unknown values return 400 invalid_conditions.
 
@@ -119,7 +127,7 @@ The reference issuer responds to GET S/authorize with HTTP 200 and an HTML accou
 
 1. Read the hidden input named request from that HTML form. Keep its value private. Use the exact same authorization endpoint.
 2. POST application/x-www-form-urlencoded to S/authorize with request=<hidden value>&patient=sam-example. Other choices are robin-example and, with both identity scopes, sam-guardian. Disable automatic redirects on this POST. For example, use fetch with redirect: "manual" or Python requests.post(..., allow_redirects=False). A connection refused at the callback usually means your HTTP library followed the redirect.
-3. Expect HTTP 303. Read Location without fetching it. Verify that its origin and path match your registered callback, check state and handle error before extracting code. A local script using a loopback redirect can do this without running a callback listener. Each form handle works once and expires in five minutes. Start over for each account. Use a real browser handoff for other issuers.
+3. Expect HTTP 303. Read Location without fetching it. Verify that its origin and path match your registered callback, check state and handle error before extracting code. A local script using a loopback redirect can do this without running a callback listener. Each form handle works once and expires in five minutes. Start over for each account. Other issuers supply their own sign-in flow and redirect the browser to the registered callback.
 4. Within 60 seconds POST application/x-www-form-urlencoded to S/token with grant_type=authorization_code, client_id, code, redirect_uri and code_verifier. For a confidential app also include client_assertion_type and client_assertion as described under Backend Services, with the confidential app’s own key, client ID and exact token endpoint. Keep grant_type=authorization_code and the PKCE verifier. Expect a bearer access_token, scope, expires_in, patient and authorization_details. If using identity, validate the ID token with the issuer's jwks_uri, issuer, audience, expiry and any nonce supplied. The fhirUser actor can be different from the patient. The synthetic selection stands in for an already identified user. Identity proofing is outside this demo.
 
 Optional clinical reads require their own patient/Patient.r, patient/RelatedPerson.r or patient/DiagnosticReport.rs scopes. GET C/Patient/sam-example, C/RelatedPerson/sam-guardian or C/DiagnosticReport?patient=sam-example with the authorized bearer. Request openid fhirUser with patient/RelatedPerson.r when acting as the guardian. For a particular report use patient/DiagnosticReport.r and GET C/DiagnosticReport/sample. Add identifier=urn:dicom:uid|urn:oid:<uid> to the imaging search using the report's imagingStudy identifier. Encode the entire parameter value. For each built-in case, DiagnosticReport.identifier carries the same ACSN system and accession as ImagingStudy.identifier and DICOM (0008,0050). Search DiagnosticReport by patient and identifier=system|accession. Match imagingStudy.identifier to the Study Instance UID. Decode presentedForm[0].data as base64 UTF-8 text for the indication, findings and impression.
@@ -186,7 +194,7 @@ For a single-file WADO response send Content-Type: multipart/related; type="appl
 
 See $ORIGIN/interop for completed scripted public, confidential and Backend Services tests with Keycloak, HAPI FHIR and Orthanc. The authorization and FHIR servers used SMART adapters. Keycloak handled PKCE, RS384 client assertions and introspection. The client type selector shows each set of 20 results. The adapter supplied the patient and endpoint bindings and authenticated calls from the FHIR servers. HAPI handled Patient reads and ImagingStudy searches. Its adapter checked permissions and translated the references. Orthanc served DICOMweb directly.
 
-Anyone can create a synthetic test setup. Browser management calls are same-origin. Keep the returned operator key private. The host must approve external token, introspection and archive origins in TRUSTED_ORIGINS before the server can contact them. Use HTTPS for hosted services. Loopback examples require a local deployment. Do not include query strings, credentials or fragments. For discovery inspection POST {"clinicalBase":"https://ehr.example/fhir"} to $ORIGIN/api/discover.
+Anyone can create a synthetic test setup. Browser management calls are same-origin. Server-side requests to external token, introspection and archive endpoints require the destination origin in the host’s TRUSTED_ORIGINS setting. Use HTTPS for hosted services. Loopback examples require a local deployment. Do not include query strings, credentials or fragments. For discovery inspection POST {"clinicalBase":"https://ehr.example/fhir"} to $ORIGIN/api/discover.
 
 POST application/json to $ORIGIN/api/sandboxes. In the UI choose the matching service under $ORIGIN/setup. Include a public name. Supply patient with the clinical FHIR ID of one synthetic patient with studies (default sam-example). External services need only that patient. To test a successful search with no matches, optionally supply empty with a second ID. Omit it on creation or send an empty string on update to remove that case. Only use emptySearch when supplied. The reference sandbox includes robin-example for this optional test. The reference client follows the authorized patient for user access. Backend Services need an approved patient ID because there is no user grant. All examples use synthetic fixtures. Replace public key coordinates with the service’s real public values. Omit credential unless the archive requires it.
 
@@ -225,11 +233,16 @@ Use one POST per setup. Start with the corresponding JSON above. Optional fields
 
 ## Manage and verify a setup
 
-For a pending setup include "allowDraft":true on POST. If a required origin lacks approval the response has enabled=false. With the operator key GET $ORIGIN/api/sandboxes/<id> and read pendingOrigins. Send only these origins to the deployment administrator for TRUSTED_ORIGINS. On the hosted reference service contact @jmandel. After approval reload the operator configuration and confirm pendingOrigins is empty before enabling with PUT {"enabled":true}. A disabled draft has no public sandbox or working test endpoints.
+POST with "allowDraft":true saves a setup even if a required origin is missing from TRUSTED_ORIGINS. The response then contains enabled=false. GET $ORIGIN/api/sandboxes/<id> with the operator key returns pendingOrigins, the exact list the host needs to configure (@jmandel for the hosted sandbox). Once pendingOrigins is empty, PUT {"enabled":true} activates the public page and test endpoints.
 
 The operator response contains discovery.clinical and discovery.imaging. Publish the matching document at each FHIR base you run, appending /.well-known/smart-configuration to the full base path. Preserve your actual capabilities. If clinicalBase and imagingBase coincide, publish once with smart-imaging-access on the base itself and search using the local patient ID. For separate endpoints use the absolute clinical patient URL. Allow anonymous GET and CORS for browser discovery. The private setup page checks the published values directly from the browser. Do not publish the full operator response.
 
-On HTTP 201 keep {"id":"<id>","base":"<S>","key":"<operator key>"} private. Bookmark $ORIGIN/manage?id=<id>#key=<key>. Only share S once tested. A fresh browser should see the public instructions and GET S/info but cannot read private settings. GET $ORIGIN/api/sandboxes/<id> with Authorization: Bearer <key> for public keys and settings. GET $ORIGIN/api/sandboxes/<id>/activity with the same operator authorization for recent redacted events across this sandbox. PUT changed fields to $ORIGIN/api/sandboxes/<id> with the same header and JSON. App registrations and diagnostics survive edits. Connection changes reset sessions and signed links. Renaming and editing public instructions preserve both. PUT {"enabled":false} to disable, {"enabled":true} to restore. DELETE permanently removes the setup. Confirm destructive actions with the operator. Update the public listing separately. Never publish a loopback link.
+The 201 response includes id, base (S), key and private_url. The public page S and GET S/info describe the enabled sandbox. The operator API uses Authorization: Bearer <key> at $ORIGIN/api/sandboxes/<id>.
+
+- GET returns settings, public keys and discovery documents. GET $ORIGIN/api/sandboxes/<id>/activity returns redacted events across the sandbox.
+- PUT accepts changed fields as JSON. Connection changes reset sessions and signed links. Changes to the name or public instructions preserve them. Registrations and diagnostics survive edits.
+- PUT {"enabled":false} disables testing. PUT {"enabled":true} restores it once required origins are configured.
+- DELETE permanently removes the setup. Connectathon listings are maintained separately.
 
 ## Example policy agreement
 
@@ -246,16 +259,10 @@ The imaging service applies its own release rule both at search and at retrieval
 ## Exercises for an agent or developer
 
 1. Public app, signed app and Backend Services. Use S = $ORIGIN/s/demo. Register a public app, obtain a Sam grant and check the discovery, token, study and image steps above. Confirm 4 studies, 6 series and 86 objects in total. Retrieve the first CT series and one instance. Repeat with a fresh confidential client, including both its assertion and verifier. Repeat with a Backend Services registration and no user redirect. Use C/Patient/robin-example with the service grant and expect 403. With a Robin patient grant expect HTTP 200 and zero results.
-2. Clinical linkage and multiple endpoints. Use S = $ORIGIN/s/mixed. Request openid fhirUser launch/patient patient/Patient.r patient/RelatedPerson.r patient/DiagnosticReport.rs patient/ImagingStudy.rs. Select sam-guardian. Verify fhirUser identifies C/RelatedPerson/sam-guardian while patient is sam-example. Read the relationship, patient and report. Search each endpoint with its own binding. Resolve the report UID to the primary CT and confirm zero studies at the independent endpoint. Repeat as Sam to see CT and MRI plus a secondary chest study.
-3. Recovery without disrupting other clients. Use two fresh registrations A and B against demo. With A's developer key PUT S/conditions with {"search":{"effect":"503","times":1}}. Submit the valid Sam search under B and expect 200. Under A expect 503 with X-Test-Condition: search.503. Wait three seconds, retry under A and expect 200. Check A's private activity for both requests. PUT {"search":{"effect":"page","times":1},"retrieval":{"effect":"partial","times":1}}. Follow next links to collect all three matches. Retrieve the CT study and expect HTTP 206 with fewer than seven complete parts. Repeat the request and expect 200 with seven. DELETE S/conditions. With owner confirmation POST S/revoke-all and verify A needs a new token while B still works.
+2. Clinical linkage and multiple endpoints. Use S = $ORIGIN/s/mixed. Request openid fhirUser launch/patient patient/Patient.r patient/RelatedPerson.r patient/DiagnosticReport.rs patient/ImagingStudy.rs. Select sam-guardian. Verify fhirUser identifies C/RelatedPerson/sam-guardian while patient is sam-example. Read the relationship, patient and report. Search each endpoint with its own binding. Resolve the report UID to the primary CT and confirm zero studies at the independent endpoint. Repeat as Sam to see CT and MRI plus two chest X-rays from the second server.
+3. Recovery without disrupting other clients. Use two fresh registrations A and B against demo. With A's developer key PUT S/conditions with {"search":{"effect":"503","times":1}}. Submit the valid Sam search under B and expect 200. Under A expect 503 with X-Test-Condition: search.503. Wait three seconds, retry under A and expect 200. Check A's private activity for both requests. PUT {"search":{"effect":"page","times":1},"retrieval":{"effect":"partial","times":1}}. Follow next links to collect all four matches. Retrieve the CT study and expect HTTP 206 with 41 complete parts. Repeat the request and expect 200 with all 42. DELETE S/conditions. POST S/revoke-all with A’s developer key and verify A needs a new token while B still works.
 4. Bring one component. Agree on origins, sample patient, service keys and expected study with the operator. Create the setup once, then use its operator settings to finish trust configuration. Check discovery from the public clinical base. If imaging discovery is missing, inspect capabilities and associated_endpoints, correct the advertised imaging base or metadata and retry using the same setup. Confirm a permitted retrieval and a denied request with a wrong patient. For an archive, compare the returned UID with the configured UID.
 5. Exercise an existing sandbox. Give the reference client the outside clinical URL, register its displayed metadata, obtain a grant, search and retrieve. Compare the redacted request steps with the advertised Endpoint address. On a controlled fixture, try omitting its path prefix from an otherwise authorized retrieval. Expect rejection. Restore the entire prefix and repeat. Record which step changed and the HTTP outcome.
-
-## Human handoff
-
-Pause for real login, consent, new trust decisions, destructive changes, revocation affecting others and publication. Show the person the destination, requested permissions, callback and expected effect. Let them approve or decline in their own browser. Resume only after observing the approved callback, configuration or successful discovery. Keep drafts private if they cancel or time out. Never request passwords, private links or keys in chat.
-
-For a handoff share the public setup URL, chosen mode, sample account instructions, last successful step and redacted status. Keep the same local browser profile for a signed client. Store operator and developer capabilities separately in a private store. After human review, a team can list its tested public setup, instructions, supported paths and contact at https://argonautproject.github.io/smart-imaging-connectathon/register/. Setup alone does not publish anything.
 
 ## Recovery
 
