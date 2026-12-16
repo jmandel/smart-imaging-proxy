@@ -310,7 +310,17 @@ const server = hosted
     }
   : start(0, ":memory:");
 try {
-  const browser = await puppeteer.launch({ executablePath, headless: true });
+  const browser = await puppeteer.launch({
+    executablePath,
+    headless: true,
+    // The disposable Actions runner cannot start Chromium's namespace sandbox.
+    args:
+      !hosted &&
+      process.env.GITHUB_ACTIONS === "true" &&
+      process.env.RUNNER_ENVIRONMENT === "github-hosted"
+        ? ["--no-sandbox"]
+        : [],
+  });
   try {
     await checkTheme(browser, server.url.origin);
     const patientContext = await browser.createBrowserContext();
