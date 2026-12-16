@@ -6,6 +6,7 @@ import {
 } from "./payload-checks";
 import {
   runRetrievalChecks,
+  digest,
   planChecks,
   compareInventory,
   type Evidence,
@@ -15,6 +16,7 @@ import { connection, saveConnection, registrationKey } from "./connections";
 import type { Finding } from "../src/checks";
 import artCards from "./art-cards.json";
 import { save, savedClient, privateLink } from "./saved";
+import { evidenceKey, variants } from "./transfer";
 import { inspectRequest, inspectResponse } from "./inspect";
 import { signingKey, type Algorithm } from "./client-key";
 import {
@@ -1051,12 +1053,17 @@ export function plannedChecks() {
     title: c.title,
     recommended: c.recommended,
     skip: c.skip,
-    prior: c.address ? evidence.get(c.address) : undefined,
+    variant: c.variant,
+    prior: c.address
+      ? evidence.get(c.variant ? evidenceKey(c.address, c.accept!) : c.address)
+      : undefined,
     sample: c.sample,
   }));
 }
 export function fileChecks() {
-  return [...evidence.values()].flatMap((x) => (x.metrics ? [x.metrics] : []));
+  return [...new Set(evidence.values())].flatMap((x) =>
+    x.metrics ? [x.metrics] : [],
+  );
 }
 export async function runChecks() {
   if (get().busy || get().planned) return;
@@ -1101,7 +1108,8 @@ export async function runChecks() {
 
 // Retain only the verdict, never the payload or token. Reading headers here
 // also covers parts beyond the preview's 100-object display limit.
-function rememberRetrieval(
+async function rememberRetrieval(
+  accept: string,
   address: string,
   response: Response,
   bytes: Uint8Array<ArrayBuffer>,
@@ -1131,7 +1139,8 @@ function rememberRetrieval(
   const status = response.status,
     requestId = get().calls.at(-1)?.traceId;
   try {
-    evidence.set(address, {
+    const result: Evidence = {
+      accepted: accept,
       status,
       requestId,
       ...(status === 200
@@ -1147,7 +1156,16 @@ function rememberRetrieval(
             detail:
               "Incomplete response. The preview cannot confirm the full inventory.",
           }),
-    });
+    };
+    if (
+      instance !== "" &&
+      status === 200 &&
+      !result.review &&
+      (accept === variants.compressed || accept === variants.native)
+    )
+      result.digest = await digest(objects[0].bytes);
+    evidence.set(address, result);
+    if (instance !== "") evidence.set(evidenceKey(address, accept), result);
   } catch {
     evidence.set(address, {
       status,
@@ -1209,7 +1227,7 @@ export async function retrieve() {
       bytes,
       response.headers.get("content-type") || "",
     );
-    rememberRetrieval(u, response, bytes, objects, index);
+    await rememberRetrieval(accept, u, response, bytes, objects, index);
     const info = [
       bytes.byteLength.toLocaleString() +
         " bytes · " +
@@ -1280,7 +1298,7 @@ export function display(frame: number) {
     status: data ? "Image opened." : "File retrieved. Preview unavailable.",
     message: data
       ? ""
-      : "Downloaded. Preview supports uncompressed 16-bit unsigned MONOCHROME2 sample images.",
+      : "Downloaded. Preview supports single-frame unsigned 16-bit grayscale and 8-bit RGB in Explicit VR Little Endian or RLE Lossless.",
   });
 }
 function clearImages() {

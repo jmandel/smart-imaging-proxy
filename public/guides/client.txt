@@ -91,3 +91,16 @@ Use the same bearer and complete Endpoint prefix for each of these requests.
 - Append /rendered to an instance URL. Request image/png or image/jpeg for a windowed grayscale or full-color image.
 
 The external archive adapter supports file retrieval. It returns 501 for these additional representations and for update filtering because it does not import a history of study changes.
+
+## Requesting a DICOM transfer syntax
+
+Keep the instance URL and bearer fixed. Change only the Accept header. For example, try these values in turn.
+
+    multipart/related; type="application/dicom"
+    multipart/related; type="application/dicom"; transfer-syntax=1.2.840.10008.1.2.1
+    multipart/related; type="application/dicom"; transfer-syntax=1.2.840.10008.1.2.5
+    multipart/related; type="application/dicom"; transfer-syntax=1.2.840.10008.1.2.1; q=0.4, multipart/related; type="application/dicom"; transfer-syntax=1.2.840.10008.1.2.5; q=1
+
+The built-in studies default to uncompressed Explicit VR Little Endian (.1). They also support RLE Lossless (.5), generated from the same pixels on demand. The final request prefers RLE. Swap the weights to prefer uncompressed. Study and series retrieval support the same choices. With transfer-syntax=* the server chooses an encoding. Read the transfer-syntax parameter of each MIME part and compare it with (0002,0010) in that file.
+
+In the reference client, expand “Retrieve a series, instance or different encoding” to try RLE Lossless, preview the result and download the compressed file. External archives use their existing adapter and do not gain automatic RLE compression.

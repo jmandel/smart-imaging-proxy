@@ -83,9 +83,9 @@ test("observed instance supports optional checks and repeat plans send no duplic
   await runRetrievalChecks(
     plan,
     known,
-    async (url) => {
-      expect(sent.has(url)).toBe(false);
-      sent.add(url);
+    async (url, accept) => {
+      expect(sent.has(url + accept)).toBe(false);
+      sent.add(url + accept);
       if (url.endsWith("/metadata"))
         return Response.json(
           [
@@ -126,7 +126,12 @@ test("observed instance supports optional checks and repeat plans send no duplic
     "Invalid response",
   );
   expect(rows.find((c) => c.title === "Study UID search")?.review).toBe(true);
-  expect(sent.has(instance)).toBe(false);
+  expect(
+    sent.has(
+      instance +
+        'multipart/related; type="application/dicom"; transfer-syntax=*',
+    ),
+  ).toBe(false);
   await runRetrievalChecks(
     plan,
     known,

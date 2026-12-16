@@ -1,3 +1,4 @@
+import { rle, pixelBytes } from "./transfer";
 const encoder = new TextEncoder(),
   decoder = new TextDecoder();
 export type Part = {
@@ -62,11 +63,11 @@ export function multipart(
   }
   return result;
 }
-// Small preview decoder for the sample files: unsigned monochrome or interleaved RGB Explicit VR Little Endian.
+// Small preview decoder for the sample files: unsigned monochrome or RGB in Explicit VR Little Endian or RLE Lossless.
 export function decode(part: Part) {
-  const b = part.bytes;
+  let b = part.bytes;
   if (decoder.decode(b.subarray(128, 132)) !== "DICM") return;
-  const dv = new DataView(b.buffer, b.byteOffset, b.length);
+  let dv = new DataView(b.buffer, b.byteOffset, b.length);
   const u16 = (i: number) => dv.getUint16(i, true);
   let center = NaN,
     width = NaN,
@@ -92,7 +93,18 @@ export function decode(part: Part) {
     if (long && i + 12 > b.length) return;
     const length = long ? dv.getUint32(i + 8, true) : u16(i + 6);
     i += long ? 12 : 8;
-    if (i + length > b.length) return;
+    if (tag === 0x7fe00010 && part.syntax === rle) {
+      try {
+        const raw = pixelBytes(b);
+        if (!raw) return;
+        b = raw;
+        dv = new DataView(b.buffer, b.byteOffset, b.length);
+        i = 0;
+        planar = 0;
+      } catch {
+        return;
+      }
+    } else if (i + length > b.length) return;
     const text = () =>
       decoder
         .decode(b.subarray(i, i + length))
@@ -100,7 +112,7 @@ export function decode(part: Part) {
         .trim();
     if (tag === 0x00020010) {
       part.syntax = text();
-      if (part.syntax !== "1.2.840.10008.1.2.1") return;
+      if (part.syntax !== "1.2.840.10008.1.2.1" && part.syntax !== rle) return;
     }
     if (length === 2) {
       if (tag === 0x00280006) planar = u16(i);
@@ -125,7 +137,8 @@ export function decode(part: Part) {
         bits === 8 &&
         !signed &&
         photo === "RGB" &&
-        length === 3 * x * y
+        b.length - i >= 3 * x * y &&
+        (part.syntax === rle || length === 3 * x * y)
       ) {
         const pixels = new ImageData(x, y);
         for (let j = 0; j < x * y; j++) {

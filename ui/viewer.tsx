@@ -1,3 +1,4 @@
+import { expectedRefusal } from "./transfer";
 import { connections, method } from "./connections";
 import { ServerReport } from "./server-report";
 import { connectionReport } from "./connection-report";
@@ -733,11 +734,17 @@ function Calls() {
           key={c.requestId || c.at + i}
         >
           <summary>
-            <strong data-ok={c.status >= 200 && c.status < 300}>
+            <strong
+              data-ok={
+                expectedRefusal(c.status, c.operation) ||
+                (c.status >= 200 && c.status < 300)
+              }
+            >
               {c.status || "Failed"}
             </strong>
             <span>
               {c.method} · {c.operation}
+              {expectedRefusal(c.status, c.operation) && " · Expected refusal"}
               {c.attempt > 1 && " · Attempt " + c.attempt}
               <br />
               <code>{c.origin}</code>
@@ -1017,6 +1024,7 @@ function Controls() {
               <option value="1.2.840.10008.1.2.1">
                 Explicit VR Little Endian
               </option>
+              <option value="1.2.840.10008.1.2.5">RLE Lossless</option>
               <option value="*">Any supported syntax</option>
             </select>
           </label>

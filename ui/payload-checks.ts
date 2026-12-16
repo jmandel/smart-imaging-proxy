@@ -5,6 +5,7 @@ export const areas = [
   "Authorization",
   "FHIR",
   "DICOMweb",
+  "Transfer syntax negotiation",
 ] as const;
 export const outcomes = [
   "Passed",

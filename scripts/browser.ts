@@ -134,12 +134,21 @@ async function checkReport(page: Page, total: number) {
     "Series metadata",
     "File meta information",
     "Transfer syntax",
+    "Standard transfer syntax",
+    "Default transfer syntax",
+    "Explicit uncompressed",
+    "RLE Lossless",
+    "Prefer lossless compression",
+    "Prefer uncompressed",
+    "Reject excluded syntaxes",
+    "Unrecognized syntax",
     "SOP identifiers",
   ])
     assert.ok(
       rows.some((r) => r.startsWith(title)),
       title,
     );
+  assert.ok(report.includes("Decoded pixels match"), report);
   assert.ok(report.includes(total + " released stud"));
   assert.equal(
     await page.$(
@@ -321,7 +330,14 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
     await page.click(".retrieval summary");
     await page.select("#series", "0");
     await page.select("#instance", "0");
+    if (!hosted) await page.select("#encoding", "1.2.840.10008.1.2.5");
     await page.click("#retrieve");
+    if (!hosted)
+      await page.waitForFunction(() =>
+        document
+          .querySelector("#encodingInfo")
+          ?.textContent?.includes("1.2.840.10008.1.2.5"),
+      );
     await rendered(page);
     assert.equal((await page.$$("#frame option")).length, 1);
   }

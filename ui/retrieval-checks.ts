@@ -1,3 +1,15 @@
+import {
+  anySyntax,
+  explicit,
+  rle,
+  standard,
+  name,
+  variants,
+  titles,
+  evidenceKey,
+  pixelBytes,
+  type Variant,
+} from "./transfer";
 import { parseDicom } from "dicom-parser";
 import { multipart } from "./viewer-dicom";
 import type { Finding } from "../src/checks";
@@ -6,11 +18,23 @@ type Item = { uid: string; sopClass?: { code?: string } };
 type Group = { uid: string; instance?: Item[] };
 type Outcome = Pick<Finding, "detail" | "review"> & {
   image?: boolean;
+  actual?: string;
+  changedUid?: boolean;
+  accepted?: string;
+  digest?: string;
+  loss?: {
+    flag: boolean;
+    derived: boolean;
+    ratios: string[];
+    methods: string[];
+  };
+  notApplicable?: boolean;
   inconclusive?: boolean;
   problem?: "Unsupported" | "Invalid response" | "Unavailable";
   metrics?: {
     files: number;
     syntaxErrors: number;
+    unknown: number;
     classes: number;
     metaErrors: number;
     missing: number;
@@ -60,7 +84,9 @@ export function compareInventory(
     metaErrors = 0,
     unlistedClasses = 0,
     syntaxErrors = 0,
+    unknown = 0,
     image = false;
+  let actual: string | undefined, loss: Outcome["loss"];
   for (const part of parts) {
     const data = parseDicom(part.bytes, { untilTag: "x7fe00010" });
     if (data.string("x0020000d") !== study)
@@ -86,6 +112,9 @@ export function compareInventory(
       expected.get(key) !== data.string("x00080016")
     )
       classes++;
+    actual = data.string("x00020010");
+    if (!actual || !standard(actual)) unknown++;
+    if (parts.length === 1) loss = lossHistory(data);
     const declared = syntax.exec(part.type)?.[1];
     if (!declared || declared !== data.string("x00020010")) syntaxErrors++;
     image = !!(data.uint16("x00280010") && data.uint16("x00280011"));
@@ -103,7 +132,10 @@ export function compareInventory(
   ].filter(Boolean);
   return {
     image,
+    actual,
+    loss,
     metrics: {
+      unknown,
       files: parts.length,
       syntaxErrors,
       classes,
@@ -155,6 +187,10 @@ type Check = {
   imageOf?: string;
   sample?: string;
   metadata?: Inspect;
+  variant?: Variant;
+  instanceUid?: string;
+
+  studyUid?: string;
 };
 export type Evidence = Outcome & { requestId?: string; status: number };
 export type Target = {
@@ -165,7 +201,7 @@ export type Target = {
   root?: string;
   groups: (Group & { address?: string })[];
 };
-const dicom = 'multipart/related; type="application/dicom"; transfer-syntax=*';
+const dicom = anySyntax;
 const json = "application/fhir+json";
 type Match = {
   resourceType?: string;
@@ -394,6 +430,8 @@ export function planChecks(
         const id = label + " · instance " + (k + 1);
         offer(route + "instance", {
           title: "Instance",
+          instanceUid: item.uid,
+          studyUid: uid,
           sample: id,
           address: url,
           accept: dicom,
@@ -448,6 +486,16 @@ export function planChecks(
       skip: "No released inventory to compare.",
     });
   for (const check of plan.slice()) {
+    if (check.title === "Instance") {
+      for (const variant of Object.keys(variants) as Variant[])
+        plan.push({
+          ...check,
+          variant,
+          title: titles[variant],
+          accept: variants[variant],
+          imageOf: variant === "lossy" ? check.address : undefined,
+        });
+    }
     if (check.metadata)
       plan.push({
         title: check.title === "Series" ? "Series metadata" : "Study metadata",
@@ -542,11 +590,28 @@ async function execute(c: Check, get: FetchCheck): Promise<Evidence> {
   }
   try {
     const bytes = await read(response);
+    if (bytes && c.variant === "lossy")
+      return {
+        status,
+        requestId,
+        ...checkLossy(c, bytes, response.headers.get("content-type") || ""),
+      };
     const outcome = bytes
       ? c.inspect!(bytes, response.headers.get("content-type") || "")
       : inconclusive(
           "Stopped at the client’s 128 MiB limit. Response unverified.",
         );
+    if (
+      bytes &&
+      (c.variant === "native" || c.variant === "compressed") &&
+      !outcome.review
+    ) {
+      const file = multipart(
+        bytes,
+        response.headers.get("content-type") || "",
+      )[0].bytes;
+      outcome.digest = await digest(file);
+    }
     return {
       status,
       requestId,
@@ -565,6 +630,7 @@ async function execute(c: Check, get: FetchCheck): Promise<Evidence> {
   }
 }
 export type CheckFinding = Finding & {
+  notApplicable?: boolean;
   inconclusive?: boolean;
   problem?: "Unsupported" | "Invalid response" | "Unavailable";
   recommended?: boolean;
@@ -592,20 +658,48 @@ export async function runRetrievalChecks(
       });
       continue;
     }
-    const prior = known.get(address);
-    const result = prior ?? (await execute(check, get));
-    known.set(address, result);
+    const key = check.variant ? evidenceKey(address, check.accept!) : address;
+    const previous = known.get(key);
+    const prior =
+      title === "Instance" &&
+      previous?.accepted &&
+      previous.accepted !== anySyntax
+        ? undefined
+        : previous;
+    const raw = prior ?? (await execute(check, get));
+    known.set(key, raw);
+    const result = check.variant
+      ? verdict(check.variant, address, raw, known)
+      : raw;
+    if (check.variant === "default" && result.actual === explicit) {
+      const direct = known.get(evidenceKey(address, variants.native));
+      const row = results.at(-1);
+      if (direct?.status === 406 && row?.title === titles.native) {
+        row.inconclusive = false;
+        row.problem = "Invalid response";
+        row.review = true;
+        row.detail = [
+          sample,
+          "HTTP 406",
+          "Explicit VR Little Endian was declined, but the default request for this instance returned it.",
+        ].join(" · ");
+      }
+    }
     results.push({
       title,
       recommended,
       source: prior ? "Reused" : "Requested",
       requestId: result.requestId,
+      notApplicable: result.notApplicable,
       review: result.review,
       problem: result.problem,
       inconclusive: result.inconclusive,
       detail: [
         sample,
         result.status ? "HTTP " + result.status : "",
+        title === "Instance" && result.actual
+          ? "Wildcard request returned " + name(result.actual) + "."
+          : "",
         result.detail,
       ]
         .filter(Boolean)
@@ -613,4 +707,239 @@ export async function runRetrievalChecks(
     });
   }
   update(results, "");
+}
+
+function lossHistory(d: ReturnType<typeof parseDicom>) {
+  const values = (key: string) => d.string(key)?.split("\\") ?? [];
+  return {
+    flag: d.string("x00282110") === "01",
+    derived: values("x00080008")[0] === "DERIVED",
+    ratios: values("x00282112"),
+    methods: values("x00282114"),
+  };
+}
+export async function digest(file: Uint8Array) {
+  const pixels = pixelBytes(file);
+  if (pixels && crypto.subtle)
+    return Array.from(
+      new Uint8Array(await crypto.subtle.digest("SHA-256", pixels)),
+    ).join(".");
+}
+function checkLossy(
+  c: Check,
+  bytes: Uint8Array<ArrayBuffer>,
+  type: string,
+): Outcome {
+  const parts = multipart(bytes, type);
+  if (
+    parts.length !== 1 ||
+    !/;\s*type\s*=\s*"?application\/dicom"?(?=\s*(?:;|$))/i.test(type) ||
+    !/^multipart\/related\s*;/i.test(type)
+  )
+    return review("Expected one multipart JPEG 2000 instance.");
+  const d = parseDicom(parts[0].bytes, { untilTag: "x7fe00010" });
+  const uid = d.string("x00080018");
+  if (
+    !uid ||
+    !d.string("x00080016") ||
+    d.string("x00020003") !== uid ||
+    d.string("x00020002") !== d.string("x00080016") ||
+    d.string("x0020000d") !== c.studyUid
+  )
+    return review("The returned study or media storage identifiers disagree.");
+  if (
+    syntax.exec(parts[0].type)?.[1] !== d.string("x00020010") ||
+    d.string("x00020010") !== "1.2.840.10008.1.2.4.91"
+  )
+    return review(
+      "Only JPEG 2000 was accepted. Check the part header and file transfer syntax.",
+    );
+  const loss = lossHistory(d);
+  if (uid === c.instanceUid)
+    return {
+      loss,
+      detail:
+        "Original instance UID retained. JPEG 2000 can be reversible. A new lossy step cannot be inferred from the syntax alone.",
+    };
+  if (
+    !loss.flag ||
+    !loss.derived ||
+    !loss.ratios.length ||
+    !loss.ratios.every((v) => Number(v) > 0) ||
+    loss.methods.length !== loss.ratios.length ||
+    loss.methods.at(-1) !== "ISO_15444_1"
+  )
+    return review(
+      "The instance UID changed. Check DERIVED, Lossy Image Compression (01), positive ratios and matching methods ending in ISO_15444_1.",
+    );
+  return {
+    loss,
+    changedUid: true,
+    detail:
+      "New UID, DERIVED, lossy flag, ratios and JPEG 2000 method present.",
+  };
+}
+function verdict(
+  v: Variant,
+  url: string,
+  raw: Evidence,
+  known: Map<string, Evidence>,
+): Evidence {
+  const prior = (variant: Variant) =>
+    known.get(evidenceKey(url, variants[variant]));
+  const native = prior("native"),
+    compressed = prior("compressed");
+  const invalid = (detail: string): Evidence => ({
+    ...raw,
+    review: true,
+    problem: "Invalid response",
+    detail,
+  });
+  const pass = (detail: string): Evidence => ({
+    ...raw,
+    review: false,
+    problem: undefined,
+    detail,
+  });
+  const uncertain = (detail: string): Evidence => ({
+    ...pass(detail),
+    inconclusive: true,
+  });
+  if (v === "unsupported") {
+    if (raw.status === 406)
+      return pass(
+        "Only a test UID outside the DICOM registry was offered. The server correctly returned 406.",
+      );
+    if (raw.status === 200)
+      return invalid(
+        "The server sent a file for an unrecognized transfer syntax. Check that unsupported UIDs produce 406.",
+      );
+    return raw;
+  }
+  if (v === "excluded") {
+    if (raw.status === 406)
+      return pass(
+        "Both listed syntaxes had q=0. The server correctly returned 406 Not Acceptable.",
+      );
+    if (raw.status === 200)
+      return invalid(
+        "The server sent a file even though every listed syntax had q=0. Return 406 when none is acceptable.",
+      );
+    return raw;
+  }
+  if (raw.status === 406) {
+    if (
+      (v === "compressed" && known.get(url)?.actual === rle) ||
+      (v === "lossy" && known.get(url)?.actual === "1.2.840.10008.1.2.4.91")
+    )
+      return invalid(
+        "This syntax was returned for the wildcard request but rejected when requested explicitly.",
+      );
+    if (v === "compressed" || v === "lossy")
+      return {
+        ...pass(
+          (v === "lossy" ? "JPEG 2000" : "RLE Lossless") +
+            " was declined. This codec is optional.",
+        ),
+        notApplicable: true,
+      };
+    if (v === "default" || v === "native") {
+      if (
+        known.get(url)?.actual === explicit ||
+        native?.actual === explicit ||
+        prior("default")?.actual === explicit
+      )
+        return invalid(
+          "This instance was already returned uncompressed. Check Accept parsing for this request.",
+        );
+      return uncertain(
+        "Uncompressed retrieval was declined. Check for a lossy-only source or pixel data too large for native encoding.",
+      );
+    }
+    if (native?.actual === explicit || compressed?.actual === rle)
+      return invalid(
+        "The server rejected a list containing a syntax it just supplied.",
+      );
+    return uncertain("Neither offered syntax was available for this instance.");
+  }
+  if (raw.status !== 200 || raw.inconclusive) return raw;
+  if (raw.review) return invalid(raw.detail);
+  if (v === "lossy") {
+    const before = native?.loss ?? known.get(url)?.loss,
+      after = raw.loss;
+    if (before && after) {
+      const added =
+        after.methods.length > before.methods.length ||
+        (!before.flag && after.flag);
+      if (added && !raw.changedUid)
+        return invalid("Lossy history changed without a new SOP Instance UID.");
+      if (raw.changedUid && before.flag && !added)
+        return invalid(
+          "The returned derivative does not append a compression step to the existing lossy history.",
+        );
+      if (
+        added &&
+        (!before.methods.every((m, i) => after.methods[i] === m) ||
+          !before.ratios.every((r, i) => Number(after.ratios[i]) === Number(r)))
+      )
+        return invalid(
+          "A new lossy step must append to the previous compression history.",
+        );
+    }
+    return raw;
+  }
+  const got = raw.actual ?? "";
+  const received = "Received " + name(got) + ". ";
+  if (v === "default" || v === "native") {
+    if (got === explicit)
+      return pass(
+        (v === "default"
+          ? "No transfer-syntax parameter. "
+          : "Explicit uncompressed request. ") + received,
+      );
+    if (
+      v === "default" &&
+      known.get(url)?.actual !== explicit &&
+      native?.actual !== explicit
+    )
+      return uncertain(
+        received +
+          "Check whether the source is lossy-only or too large for native encoding.",
+      );
+    return invalid(
+      received + "Expected uncompressed Explicit VR Little Endian.",
+    );
+  }
+  if (v === "compressed") {
+    if (got !== rle)
+      return invalid(received + "Only RLE Lossless was accepted.");
+    if (native?.digest && raw.digest && native.digest !== raw.digest)
+      return invalid(
+        "Decoded RLE pixels differ from the uncompressed response for this instance.",
+      );
+    return pass(
+      received +
+        (native?.digest && raw.digest
+          ? "Decoded pixels match the uncompressed response byte for byte."
+          : "Pixel comparison unavailable for this layout."),
+    );
+  }
+  const prefer = v === "weighted" ? rle : explicit,
+    fallback = prefer === rle ? explicit : rle;
+  const available = prefer === rle ? compressed : native;
+  const why = name(prefer) + " (q=1) over " + name(fallback) + " (q=0.4). ";
+  if (got === prefer) return pass(why + received);
+  if (got !== fallback || available?.actual === prefer)
+    return invalid(why + received + "Check the accepted list and q weights.");
+  if (available?.status !== 406)
+    return uncertain(
+      why +
+        received +
+        "Could not establish availability of the preferred syntax.",
+    );
+  return pass(
+    why +
+      received +
+      "The preferred syntax was declined separately, so the fallback applies.",
+  );
 }

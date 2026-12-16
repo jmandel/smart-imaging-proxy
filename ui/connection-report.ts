@@ -222,6 +222,18 @@ export function connectionReport(): Snapshot {
     const sum = (k: keyof (typeof metrics)[number]) =>
       metrics.reduce((n, m) => n + m[k], 0);
     const files = sum("files");
+    rows.push(
+      row(
+        "Transfer syntax negotiation",
+        "Standard transfer syntax",
+        sum("unknown") ? "Unverified" : "Passed",
+        sum("unknown")
+          ? "Some returned UIDs were not recognized in the DICOM registry. Check whether a standard encoding is also available."
+          : "Every sampled file used a registered DICOM transfer syntax.",
+        "SHALL",
+        files + " file headers",
+      ),
+    );
     const tests: [string, number, string, string, Row["level"]][] = [
       [
         "File meta information",
@@ -272,11 +284,13 @@ export function connectionReport(): Snapshot {
   const plan = plannedChecks();
   for (const [i, p] of plan.entries()) {
     const f = s.spot[i];
-    const area =
-      p.title === "Updated since" || p.title === "Study UID search"
+    const area = p.variant
+      ? "Transfer syntax negotiation"
+      : p.title === "Updated since" || p.title === "Study UID search"
         ? "FHIR"
         : "DICOMweb";
-    const skip = (f?.source === "Skipped" && !f.review) || !!p.skip;
+    const skip =
+      !!f?.notApplicable || (f?.source === "Skipped" && !f.review) || !!p.skip;
     const detail =
       f?.detail ??
       (p.prior
@@ -314,7 +328,11 @@ export function connectionReport(): Snapshot {
         p.title,
         result,
         detail,
-        p.recommended ? "SHOULD" : "SHALL",
+        p.variant && ["compressed", "lossy"].includes(p.variant)
+          ? "Check"
+          : p.recommended
+            ? "SHOULD"
+            : "SHALL",
         f?.source ??
           (p.prior ? "Reused" : skip || unverified ? "Skipped" : "Pending"),
       ),

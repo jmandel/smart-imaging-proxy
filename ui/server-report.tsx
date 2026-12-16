@@ -81,6 +81,13 @@ function Table({
       <h3>
         {area} <span>{rows.length}</span>
       </h3>
+      {area === "Transfer syntax negotiation" && (
+        <p className="report-info">
+          The client requests the same instance with different Accept headers.
+          Higher q values indicate preference. A 406 is correct when no offered
+          syntax is available or allowed.
+        </p>
+      )}
       <table aria-label={area}>
         <thead>
           <tr>

@@ -1,3 +1,4 @@
+import { compressInstance, RLE } from "./rle";
 import { representation } from "./dicom-responses";
 import { consume } from "./diagnostics";
 import { studyContext, validContext } from "./context";
@@ -453,7 +454,12 @@ async function search(url: URL, c: Config, g: Grant) {
 }
 
 // Score each offered representation using its most specific acceptable range.
-function qualityFor(header: string | null, offered: string, part?: string) {
+function qualityFor(
+  header: string | null,
+  offered: string,
+  part?: string,
+  available = EVRLE,
+) {
   let rank = -1,
     quality = 0;
   for (const range of (header || "*/*").split(",")) {
@@ -473,11 +479,18 @@ function qualityFor(header: string | null, offered: string, part?: string) {
     );
     if (fields.has("type") && fields.get("type") !== part) continue;
     const syntax = fields.get("transfer-syntax");
-    if (syntax !== undefined && syntax !== "*" && syntax !== EVRLE) continue;
+    if (
+      syntax === undefined
+        ? available !== EVRLE
+        : syntax !== "*" && syntax !== available
+    )
+      continue;
     const q = Number(fields.get("q") ?? 1);
     if (!Number.isFinite(q) || q < 0 || q > 1) continue;
     const priority =
-      specificity * 4 + Number(fields.has("type")) + Number(syntax === EVRLE);
+      specificity * 4 +
+      Number(fields.has("type")) +
+      Number(syntax === available);
     if (priority > rank) {
       rank = priority;
       quality = q;
@@ -546,13 +559,17 @@ async function retrieve(path: string, req: Request, c: Config, g: Grant) {
         ? "application/octet-stream"
         : "application/dicom"
       : undefined;
-  if (!qualityFor(accept, media, part))
+  const native = qualityFor(accept, media, part);
+  const compressed =
+    !operation && !c.archive ? qualityFor(accept, media, part, RLE) : 0;
+  const transfer = compressed > native ? RLE : EVRLE;
+  if (!native && !compressed)
     return error(
       406,
       "not-supported",
       operation
         ? "Requested representation unavailable."
-        : "Only Explicit VR Little Endian DICOM is available.",
+        : "No accepted DICOM transfer syntax is available.",
     );
   const effect = c.diagnosticBase
     ? consume(c.diagnosticBase, g.client_id, "retrieval")
@@ -585,9 +602,9 @@ async function retrieve(path: string, req: Request, c: Config, g: Grant) {
     "--" +
       boundary +
       "\r\nContent-Type: application/dicom; transfer-syntax=" +
-      EVRLE +
+      transfer +
       "\r\n\r\n",
-    file,
+    transfer === RLE ? compressInstance(file) : file,
     "\r\n",
   ]);
   return marked(
