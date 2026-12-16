@@ -101,23 +101,32 @@ async function checkReport(page: Page, total: number) {
   assert.equal(await page.$(panel + "[open]"), null);
   const before = await page.$$(".call");
   await page.click(panel + " summary");
-  await page.waitForSelector(panel + " input");
-  await page.type(panel + " input", String(total + 1));
-  await page.waitForSelector(panel + " .attention");
+  await page.waitForSelector(".coverage button:enabled");
   assert.equal((await page.$$(".call")).length, before.length);
-  await page.focus(panel + " input");
-  await page.keyboard.press("Backspace");
-  await page.type(panel + " input", String(total));
-  await page.click(panel + " .row button");
-  await page.waitForFunction(
-    (n) =>
-      document
-        .querySelector(".check-report")
-        ?.textContent?.includes("match FHIR for " + n + " of " + n),
-    {},
-    total,
+  assert.equal(await page.$(".workflow-checks :is(input,select)"), null);
+  await page.click(".coverage button");
+  await page.waitForFunction(() =>
+    document
+      .querySelector(".coverage")
+      ?.textContent?.includes("Checks complete"),
   );
-  assert.equal(await page.$(".check-report .attention"), null);
+  const report = await page.$eval(
+    ".check-report",
+    (e) => (e as HTMLElement).innerText,
+  );
+  assert.match(report, /Full study\s+Reused/i);
+  assert.match(report, /Series\s+(Requested|Reused)/i);
+  assert.match(report, /Instance\s+(Requested|Reused)/i);
+  assert.match(report, /Recommended · SHOULD/);
+  assert.match(report, /Instance metadata/);
+  assert.match(report, /Frame 1/);
+  assert.match(report, /Rendered instance/);
+  assert.ok(report.includes("all " + total + " released studies"));
+  assert.equal(
+    await page.$(".check-report .required .attention"),
+    null,
+    report,
+  );
   assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
   await page.click(panel + " summary");
 }

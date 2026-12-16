@@ -11,10 +11,15 @@ function fail(message: string): never {
 export function multipart(
   bytes: Uint8Array<ArrayBuffer>,
   type: string,
+  media = "application/dicom",
 ): Part[] {
   const match = /boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(type);
   if (!match) {
-    if (/^application\/dicom(?:;|$)/i.test(type)) return [{ bytes, type }];
+    if (
+      media === "application/dicom" &&
+      /^application\/dicom(?:;|$)/i.test(type)
+    )
+      return [{ bytes, type }];
     fail("Expected multipart DICOM with a boundary.");
   }
   const marker = encoder.encode("--" + (match[1] || match[2]));
@@ -42,8 +47,13 @@ export function multipart(
     const sep = /\r?\n\r?\n/.exec(head);
     const header = head
       .slice(0, sep?.index)
-      .match(/content-type:\s*(application\/dicom\b[^\r\n]*)/i);
-    if (!sep || !header) fail("Expected a DICOM Content-Type on every part.");
+      .match(/content-type:\s*([^\r\n]+)/i);
+    if (
+      !sep ||
+      !header ||
+      header[1].split(";")[0].trim().toLowerCase() !== media
+    )
+      fail("Expected " + media + " on every part.");
     result.push({
       bytes: bytes.subarray(h + sep.index + sep[0].length, end),
       type: header[1],

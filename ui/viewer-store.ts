@@ -1,5 +1,11 @@
+import {
+  runRetrievalChecks,
+  planChecks,
+  compareInventory,
+  type Evidence,
+  type CheckFinding,
+} from "./retrieval-checks";
 import { connection, saveConnection, registrationKey } from "./connections";
-import { compareInstance } from "./verify-dicom";
 import type { Finding } from "../src/checks";
 import artCards from "./art-cards.json";
 import { save, savedClient, privateLink } from "./saved";
@@ -19,13 +25,14 @@ type Endpoint = {
   connectionType?: { code: string };
   address?: string;
 };
-type Instance = { number?: number; uid: string };
+type Instance = { number?: number; uid: string; sopClass?: { code?: string } };
 type Series = Link & {
   description?: string;
   uid: string;
   instance?: Instance[];
 };
 type Study = Link & {
+  status?: string;
   subject?: { reference?: string };
   id: string;
   description?: string;
@@ -134,7 +141,9 @@ const initial = {
   discoveryIssue: "",
   preflight: false,
   interrupted: false,
-  samples: [] as Finding[],
+  spot: [] as CheckFinding[],
+  checking: "",
+  planned: 0,
   inventory: [] as Finding[],
   searchComplete: false,
   usedOverride: false,
@@ -291,11 +300,30 @@ async function capture(
     });
   } finally {
     const ms = Math.round(performance.now() - started);
+    // Keep a failed preview as evidence too. A later successful read
+    // replaces it after the multipart inventory has been checked.
+    if (
+      operation === "DICOM retrieval" &&
+      response &&
+      response.status !== 406
+    ) {
+      evidence.set(u, {
+        status: response.status,
+        review: true,
+        detail: response.ok
+          ? "The preview could not read a complete multipart response."
+          : "The preview request failed. Inspect the server response in API requests.",
+      });
+    }
     const preview = await inspectResponse(response);
     logCall({
       at,
       attempt: retryCount + 1,
-      request: inspectRequest(u, options, operation === "DICOM retrieval"),
+      request: inspectRequest(
+        u,
+        options,
+        operation === "DICOM retrieval" || operation.startsWith("WADO-RS · "),
+      ),
       response: preview,
       requestId: response?.headers
         .get("X-Request-ID")
@@ -447,6 +475,7 @@ export async function checkSetup() {
   });
 }
 async function discover() {
+  evidence.clear();
   token = undefined;
   set({
     studies: [],
@@ -457,7 +486,8 @@ async function discover() {
     calls: [],
     steps: [],
     inventory: [],
-    samples: [],
+    planned: 0,
+    spot: [],
     searchComplete: false,
     usedOverride: !!get().override,
     connectionMode: "",
@@ -581,6 +611,7 @@ export async function registerOnly() {
   });
 }
 export function switchServer() {
+  evidence.clear();
   token = undefined;
   searches = [];
   set(initial);
@@ -784,6 +815,7 @@ async function exchange(params: Record<string, string>) {
 const authorize = () => ({ Authorization: "Bearer " + token });
 function imagingStudy(
   imaging: string,
+  patient: string,
   resource: Study,
   bundle: { entry: { fullUrl?: string; resource?: Endpoint }[] },
 ) {
@@ -810,16 +842,18 @@ function imagingStudy(
         return linked.address;
     }
   }
-  return { imaging, resource, uid, endpoint };
+  return { imaging, patient, resource, uid, endpoint };
 }
 export async function search() {
+  evidence.clear();
   clearImages();
   set({
     studies: [],
     study: "0",
     series: "",
     instance: "",
-    samples: [],
+    planned: 0,
+    spot: [],
     inventory: [],
     searchComplete: false,
   });
@@ -863,7 +897,7 @@ export async function search() {
             expectedPatient;
         }
         if (r?.resourceType === "ImagingStudy")
-          studies.push(imagingStudy(imaging, r, bundle));
+          studies.push(imagingStudy(imaging, patient, r, bundle));
         if (
           r?.resourceType === "OperationOutcome" &&
           r.issue?.some((i: { code: string }) => i.code === "incomplete")
@@ -950,132 +984,129 @@ function studyPath(
   );
 }
 
-export async function verifySamples() {
+const evidence = new Map<string, Evidence>();
+function targets() {
+  return get()
+    .studies.filter((s) => s.resource.status !== "entered-in-error")
+    .map(({ imaging, patient, uid, resource, endpoint }) => {
+      function address(base?: string) {
+        if (!base || !uid) return;
+        try {
+          return studyPath(base, uid);
+        } catch {
+          return;
+        }
+      }
+      const root = endpoint(resource);
+      return {
+        imaging,
+        patient,
+        uid,
+        root: address(root),
+        groups: (resource.series ?? []).map((group) => ({
+          ...group,
+          address: address(endpoint(group) || root),
+        })),
+      };
+    });
+}
+export async function runChecks() {
   if (get().busy) return;
-  const { status } = get();
-  set({ busy: true });
+  const plan = planChecks(targets(), evidence);
+  set({ busy: true, planned: plan.length, spot: [], checking: "Planning" });
   try {
-    await sampleStudies();
+    await runRetrievalChecks(
+      plan,
+      evidence,
+      async (address, accept, title) => {
+        const target = trusted(address, "your access token");
+        const operation =
+          (accept === "application/fhir+json" ? "FHIR · " : "WADO-RS · ") +
+          title;
+        return capture(
+          target,
+          { headers: { ...authorize(), Accept: accept } },
+          operation,
+          0,
+        );
+      },
+      (spot, checking) => set({ spot, checking }),
+    );
   } catch {
     set((s) => ({
-      samples: [
-        ...s.samples,
+      spot: [
+        ...s.spot,
         {
-          title: "Image check",
+          title: s.checking,
+          source: "Skipped",
           review: true,
-          detail: "Could not read the study or series metadata.",
+          detail:
+            "Checks stopped. Check the address, destination approval and network access. Remaining operations are untested.",
         },
       ],
     }));
   } finally {
-    set({ busy: false, status });
+    set({ busy: false, checking: "" });
   }
 }
-async function sampleStudies() {
-  const { studies } = get();
-  const samples: Finding[] = [];
-  let matches = 0;
-  let processed = 0;
-  set({ samples: [] });
-  for (const [i, study] of studies.slice(0, 20).entries()) {
-    processed++;
-    const title = "Study " + (i + 1);
-    const series = study.resource.series?.find(
-      (s) => s.uid && s.instance?.[0]?.uid,
-    );
-    const instance = series?.instance?.[0];
-    if (!series || !instance || !study.uid) {
-      samples.push({
-        title,
-        detail:
-          "Skipped. No study, series and instance UID combination was listed.",
-      });
-      continue;
-    }
-    const before = get().calls.at(-1);
-    try {
-      const address = studyPath(
-        study.endpoint(series) || study.endpoint(study.resource),
-        study.uid,
-        series,
-        instance,
-      );
-      const response = await request(address, {
-        headers: {
-          ...authorize(),
-          Accept: 'multipart/related; type="application/dicom"',
-        },
-      });
-      const parts = multipart(
-        new Uint8Array(await response.arrayBuffer()),
-        response.headers.get("content-type") || "",
-      );
-      const problem =
-        response.status !== 200
-          ? "Expected HTTP 200 for one instance. Received " +
-            response.status +
-            "."
-          : compareInstance(parts, study.uid, series.uid, instance.uid);
-      if (problem)
-        samples.push({
-          title,
-          detail: problem,
-          review: true,
-          requestId: get().calls.at(-1)?.requestId,
-        });
-      else matches++;
-    } catch {
-      const call = get().calls.at(-1);
-      const sent = call !== before;
-      samples.push({
-        title,
-        detail: !sent
-          ? "No request sent. Check the WADO-RS address and destination approval."
-          : call?.status === 200
-            ? "Could not read the response as DICOM. Check its Content-Type and multipart boundaries."
-            : "Instance request failed. See API requests for the response.",
-        review: true,
-        requestId: sent ? call?.requestId : undefined,
-      });
-      if (!sent) break;
-    }
-    set({
-      samples: [
-        ...samples,
-        {
-          title: "Image check",
-          detail:
-            "Checked " +
-            processed +
-            " of " +
-            Math.min(studies.length, 20) +
-            " studies…",
-        },
-      ],
+
+// Retain only the verdict, never the payload or token. Reading headers here
+// also covers parts beyond the preview's 100-object display limit.
+function rememberRetrieval(
+  address: string,
+  response: Response,
+  bytes: Uint8Array<ArrayBuffer>,
+  objects: Part[],
+  index: number,
+) {
+  const { studies, study, series, instance } = get();
+  const { resource, endpoint, uid } = studies[+study];
+  if (!uid) return;
+  const groups = resource.series ?? [];
+  const group =
+    series !== ""
+      ? groups[+series]
+      : !endpoint(resource)
+        ? groups[index]
+        : undefined;
+  const expected = group
+    ? [
+        instance !== ""
+          ? {
+              ...group,
+              instance: group.instance?.slice(+instance, +instance + 1),
+            }
+          : group,
+      ]
+    : groups;
+  const status = response.status,
+    requestId = get().calls.at(-1)?.requestId;
+  try {
+    evidence.set(address, {
+      status,
+      requestId,
+      ...(status === 200
+        ? compareInventory(
+            bytes,
+            response.headers.get("content-type") || "",
+            uid,
+            expected,
+            objects,
+          )
+        : {
+            review: true,
+            detail:
+              "Incomplete response. The preview cannot confirm the full inventory.",
+          }),
+    });
+  } catch {
+    evidence.set(address, {
+      status,
+      requestId,
+      review: true,
+      detail: "Unable to read one or more DICOM headers.",
     });
   }
-
-  set({
-    samples: [
-      ...(matches
-        ? [
-            {
-              title: "Sample images",
-              detail:
-                "DICOM study, series and instance UIDs match FHIR for " +
-                matches +
-                " of " +
-                Math.min(studies.length, 20) +
-                " sampled studies.",
-            },
-          ]
-        : []),
-      ...samples,
-      ...(processed < Math.min(20, studies.length)
-        ? [{ title: "Stopped", detail: "Remaining studies were not checked." }]
-        : []),
-    ],
-  });
 }
 
 function paths() {
@@ -1119,7 +1150,7 @@ export async function retrieve() {
     (syntax ? "; transfer-syntax=" + syntax : "");
   const found = [];
   let partial = false;
-  for (const u of urls) {
+  for (const [index, u] of urls.entries()) {
     const response = await request(u, {
       headers: { ...authorize(), Accept: accept },
     });
@@ -1129,6 +1160,7 @@ export async function retrieve() {
       bytes,
       response.headers.get("content-type") || "",
     );
+    rememberRetrieval(u, response, bytes, objects, index);
     const info = [
       bytes.byteLength.toLocaleString() +
         " bytes · " +

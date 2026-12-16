@@ -10,7 +10,7 @@ import { createRoot } from "react-dom/client";
 import { useState, useEffect, useRef } from "react";
 import {
   useViewer,
-  verifySamples,
+  runChecks,
   set,
   recalled,
   demo,
@@ -1157,8 +1157,65 @@ function SandboxChecks() {
     </details>
   );
 }
+function Coverage() {
+  const { spot, planned, checking, busy } = useViewer();
+  const completed = planned > 0 && !checking;
+  const reused = spot.filter((s) => s.source === "Reused").length;
+  const sent = spot.filter((s) => s.source === "Requested").length;
+  const review = spot.filter((s) => s.review).length;
+  return (
+    <section className="coverage">
+      {!completed && !checking && (
+        <>
+          <p>
+            The client reuses earlier responses and tests the remaining
+            operations with your search results. It may download a series or
+            full study (128 MiB per response limit).
+          </p>
+          <button
+            className="primary"
+            type="button"
+            disabled={busy}
+            onClick={() => void runChecks()}
+          >
+            Run conformance checks
+          </button>
+        </>
+      )}
+      {planned > 0 && (
+        <div role="status">
+          <strong>
+            {checking
+              ? `Checking ${spot.length + 1} of ${planned} · ${checking}`
+              : spot.length < planned ||
+                  spot.some((s) => s.source === "Skipped" && s.review)
+                ? "Checks stopped"
+                : "Checks complete"}
+          </strong>
+          {checking && <progress value={spot.length} max={planned} />}
+          <div>
+            {reused} reused · {sent} new requests ·{" "}
+            {spot.length - reused - sent} skipped · {review} to review
+          </div>
+        </div>
+      )}
+      {completed && (
+        <p className="hint">
+          Checks sample the available data. Choose “Search again” to start a
+          fresh report.
+        </p>
+      )}
+      <a
+        href={ig + "specification.html#retrieving-images-dicomweb-server"}
+        target="_blank"
+        rel="noreferrer"
+      >
+        Spec · DICOMweb retrieval ↗
+      </a>
+    </section>
+  );
+}
 function SandboxReport() {
-  const [expected, expect] = useState("");
   const {
     calls,
     connected,
@@ -1172,7 +1229,7 @@ function SandboxReport() {
     studies,
     reports,
     reportStatus,
-    samples,
+    spot,
     parts,
     busy,
     error,
@@ -1226,28 +1283,35 @@ function SandboxReport() {
       detail: "Search is incomplete. The total is unknown.",
       review: true,
     });
-  if (searchComplete && expected !== "") {
-    const matches = Number(expected) === studies.length;
-    findings.push({
-      title: "Study count",
-      detail:
-        "Expected " +
-        Number(expected) +
-        " and found " +
-        studies.length +
-        " across authorized servers.",
-      review: !matches,
-    });
-  }
   if (searchComplete && !studies.length)
     findings.push({
       title: "Retrieval",
       detail:
         "No matches. Use a patient with studies to check image retrieval.",
     });
-  if (studies.length) {
-    const absent = studies.filter((s) => !s.uid).length;
-    const unreachable = studies.filter(
+  const released = studies.filter(
+    (s) => s.resource.status !== "entered-in-error",
+  );
+  if (released.length) {
+    const incomplete = released.filter(
+      ({ resource: r }) =>
+        !r.series?.length ||
+        r.series.some(
+          (g) =>
+            !g.uid ||
+            !g.instance?.length ||
+            g.instance.some((item) => !item.uid || !item.sopClass?.code),
+        ),
+    ).length;
+    findings.push({
+      title: "Released inventory",
+      review: !!incomplete,
+      detail: incomplete
+        ? `${incomplete} studies have incomplete series, instance UIDs or SOP classes. Check the FHIR response before comparing downloads.`
+        : `Series, instance UIDs and SOP classes are listed for all ${released.length} released studies.`,
+    });
+    const absent = released.filter((s) => !s.uid).length;
+    const unreachable = released.filter(
       (s) =>
         !s.endpoint(s.resource) &&
         !(
@@ -1269,8 +1333,8 @@ function SandboxReport() {
                 : "",
             ].join(" ")
           : "Found study UIDs and WADO-RS addresses for all " +
-            studies.length +
-            " results.",
+            released.length +
+            " released studies.",
       review: !!(absent || unreachable),
     });
   }
@@ -1316,7 +1380,12 @@ function SandboxReport() {
     });
   }
   for (const c of calls
-    .filter((c) => c.status >= 400 || !c.status || c.status === 206)
+    .filter(
+      (c) =>
+        !c.operation.startsWith("WADO-RS · ") &&
+        !c.operation.startsWith("FHIR · ") &&
+        (c.status >= 400 || !c.status || c.status === 206),
+    )
     .slice(-5)) {
     const hint =
       (
@@ -1358,44 +1427,11 @@ function SandboxReport() {
       </p>
       <CheckReport
         title="SMART Imaging · Client-generated server conformance report"
-        findings={[...findings, ...samples]}
-      />
-      {connected && (
-        <>
-          <h3>Optional checks</h3>
-          <div className="row">
-            <label>
-              Expected study count
-              <input
-                type="number"
-                min="0"
-                step="1"
-                placeholder="Optional"
-                value={expected}
-                onChange={(e) =>
-                  expect(e.target.validity.valid ? e.target.value : "")
-                }
-              />
-            </label>
-            {studies.length > 0 && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void verifySamples()}
-              >
-                Run DICOM identifier check
-              </button>
-            )}
-          </div>
-          {!!studies.length && (
-            <p className="hint">
-              The DICOM check downloads one listed instance per study for up to
-              20 studies and compares its identifiers with FHIR. Results appear
-              in the report above.
-            </p>
-          )}
-        </>
-      )}
+        findings={findings}
+        extra={spot}
+      >
+        {connected && released.length > 0 && <Coverage />}
+      </CheckReport>
     </>
   );
 }

@@ -1,5 +1,5 @@
 import { appFindings } from "../src/checks";
-import { compareInstance } from "../ui/verify-dicom";
+import { compareInventory } from "../ui/retrieval-checks";
 import { test, expect, beforeEach, afterEach } from "bun:test";
 import { generateKeyPair, exportJWK, SignJWT } from "jose";
 import { start } from "../src/server";
@@ -239,20 +239,39 @@ test("sample verification detects mismatched DICOM identifiers", async () => {
   const r = await a.get(
     url + "/series/" + series.uid + "/instances/" + instance.uid,
   );
-  const parts = multipart(
-    new Uint8Array(await r.arrayBuffer()),
-    r.headers.get("Content-Type")!,
-  );
-  expect(compareInstance(parts, uid, series.uid, instance.uid)).toBeUndefined();
-  expect(compareInstance(parts, uid, series.uid, "wrong")).toContain(
-    "SOP Instance",
-  );
-  expect(compareInstance(parts, "wrong", series.uid, instance.uid)).toContain(
+  const bytes = new Uint8Array(await r.arrayBuffer()),
+    type = r.headers.get("Content-Type")!;
+  const parts = multipart(bytes, type);
+  const expected = [{ uid: series.uid, instance: [instance] }];
+  expect(compareInventory(bytes, type, uid, expected).review).toBe(false);
+  expect(compareInventory(bytes, type, "wrong", expected).detail).toContain(
     "Study Instance",
   );
-  expect(compareInstance(parts, uid, "wrong", instance.uid)).toContain(
-    "Series Instance",
-  );
+  expect(
+    compareInventory(bytes, type, uid, [{ uid: "wrong", instance: [instance] }])
+      .detail,
+  ).toContain("1 unexpected");
+  expect(
+    compareInventory(bytes, type, uid, [
+      { uid: series.uid, instance: [{ uid: "wrong" }] },
+    ]).detail,
+  ).toContain("1 missing");
+  expect(
+    compareInventory(bytes, type, uid, expected, [...parts, ...parts]).detail,
+  ).toContain("1 duplicate");
+  expect(
+    compareInventory(bytes, type, uid, expected, [
+      { ...parts[0], type: "application/dicom" },
+    ]).detail,
+  ).toContain("transfer-syntax");
+  expect(
+    compareInventory(bytes, type, uid, [
+      {
+        uid: series.uid,
+        instance: [{ uid: instance.uid, sopClass: { code: "wrong" } }],
+      },
+    ]).detail,
+  ).toContain("SOP class");
 });
 
 test("text report only covers the requesting registration and chosen grant", async () => {

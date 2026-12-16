@@ -1,0 +1,126 @@
+import { test, expect } from "bun:test";
+import {
+  planChecks,
+  runRetrievalChecks,
+  type Evidence,
+  type CheckFinding,
+  type Target,
+} from "../ui/retrieval-checks";
+
+const root = "https://archive.example/prefix/studies/9.22";
+const other = "https://files.example/scoped/studies/9.22";
+const target: Target = {
+  imaging: "https://fhir.example/r4",
+  patient: "https://records.example/Patient/abc",
+  uid: "9.22",
+  root,
+  groups: [
+    { uid: "9.4", address: root, instance: [{ uid: "9.8" }, { uid: "9.9" }] },
+  ],
+};
+test("plan samples separate routes, preserves prefixes and prefers observed evidence", () => {
+  const m = new Map<string, Evidence>();
+  const selected = root + "/series/9.4/instances/9.9";
+  m.set(selected, { status: 200, detail: "Previously retrieved", image: true });
+  const plan = planChecks(
+    [target, { ...target, groups: [{ ...target.groups[0], address: other }] }],
+    m,
+  );
+  expect(plan.filter((c) => c.title === "Full study")).toHaveLength(1);
+  expect(
+    plan.filter((c) => c.title === "Instance").map((c) => c.address),
+  ).toEqual([selected, other + "/series/9.4/instances/9.8"]);
+  expect(plan.filter((c) => c.title === "Study UID search")).toHaveLength(1);
+  const params = new URL(
+    plan.find((c) => c.title === "Study UID search")!.address!,
+  ).searchParams;
+  expect(params.get("identifier")).toBe("urn:oid:9.22");
+  expect(params.get("patient")).toBe(target.patient);
+  expect(plan.some((c) => c.address === selected + "/metadata")).toBe(true);
+});
+test("series-only releases skip the study and reuse the manual series request", async () => {
+  const series = other + "/series/9.4";
+  const known = new Map<string, Evidence>([
+    [series, { status: 200, detail: "Verified series" }],
+  ]);
+  const plan = planChecks(
+    [{ ...target, root: undefined, groups: [{ uid: "9.4", address: other }] }],
+    known,
+  );
+  const urls: string[] = [];
+  let rows: CheckFinding[] = [];
+  await runRetrievalChecks(
+    plan,
+    known,
+    async (u) => {
+      urls.push(u);
+      return Response.json({
+        resourceType: "Bundle",
+        type: "searchset",
+        entry: [],
+      });
+    },
+    (r) => (rows = r),
+  );
+  expect(urls.every((url) => url.startsWith(target.imaging))).toBe(true);
+  expect(rows.find((c) => c.title === "Series")?.source).toBe("Reused");
+  expect(rows.find((c) => c.title === "Full study")?.source).toBe("Skipped");
+  expect(rows.find((c) => c.title === "Instance")?.source).toBe("Skipped");
+  expect(rows.find((c) => c.title === "Study UID search")?.review).toBe(true);
+});
+test("observed instance supports optional checks and repeat plans send no duplicate requests", async () => {
+  const instance = root + "/series/9.4/instances/9.8";
+  const known = new Map<string, Evidence>([
+    [instance, { image: true, status: 200, detail: "Verified instance" }],
+  ]);
+  const plan = planChecks([target], known);
+  const sent = new Set<string>();
+  let rows: CheckFinding[] = [];
+  await runRetrievalChecks(
+    plan,
+    known,
+    async (url) => {
+      expect(sent.has(url)).toBe(false);
+      sent.add(url);
+      if (url.endsWith("/metadata"))
+        return Response.json(
+          [
+            {
+              "0020000D": { Value: ["9.22"] },
+              "0020000E": { Value: ["9.4"] },
+              "00080018": { Value: ["9.8"] },
+            },
+          ],
+          { headers: { "content-type": "application/dicom+json" } },
+        );
+      if (url.endsWith("/frames/1"))
+        return new Response(
+          "--f\r\nContent-Type: application/octet-stream\r\n\r\nABC\r\n--f--\r\n",
+          { headers: { "content-type": "multipart/related; boundary=f" } },
+        );
+      if (url.endsWith("/rendered"))
+        return new Response("<html/>", {
+          headers: { "content-type": "image/jpeg" },
+        });
+      if (url === root) return new Response(null, { status: 206 });
+      return new Response(null, { status: 404 });
+    },
+    (r) => (rows = r),
+  );
+  expect(rows.find((c) => c.title === "Full study")?.review).toBe(true);
+  expect(rows.find((c) => c.title === "Frame 1")?.detail).toContain("nonempty");
+  expect(rows.find((c) => c.title === "Instance metadata")?.detail).toContain(
+    "matches",
+  );
+  expect(rows.find((c) => c.title === "Rendered instance")?.review).toBe(true);
+  expect(sent.has(instance)).toBe(false);
+  await runRetrievalChecks(
+    plan,
+    known,
+    async () => {
+      throw Error("duplicate request");
+    },
+    (r) => (rows = r),
+  );
+  expect(rows.every((r) => r.source === "Reused")).toBe(true);
+});
