@@ -79,3 +79,15 @@ Check Bundle.total and match ImagingStudy.endpoint.reference to the included End
     /studies/{StudyInstanceUID}/series/{SeriesInstanceUID}/instances/{SOPInstanceUID}
 
 GET with Authorization: Bearer <app access token> and Accept: multipart/related; type="application/dicom". Parse the MIME boundary and each DICOM part. Sam’s default CT returns 42 files, the first series 31, and one instance 1. Never follow a redirect carrying the bearer. POST token=<access_token> as form data to the reference issuer's /revoke to end access.
+
+## Update times and additional DICOMweb requests
+
+In the built-in datasets each ImagingStudy has a simulated meta.lastUpdated one hour after its start, when the complete study was imported. These studies are immutable. Reading them, changing the grant or generating a new retrieval address does not change that time. Search with the same patient and add &_lastUpdated=gt2026-07-02T18:00:00Z to find later updates. Use an instant with a time zone. Repeated filters are combined with AND.
+
+Use the same bearer and complete Endpoint prefix for each of these requests.
+
+- Append /metadata to a study, series or instance URL. Request application/dicom+json. The response lists one dataset per instance, with a BulkDataURI for the pixel data.
+- Append /frames/1 to an instance URL. Request multipart/related; type="application/octet-stream" for the native pixels. Each built-in instance has one frame.
+- Append /rendered to an instance URL. Request image/png or image/jpeg for a windowed grayscale or full-color image.
+
+The external archive adapter supports file retrieval. It returns 501 for these additional representations and for update filtering because it does not import a history of study changes.

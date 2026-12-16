@@ -106,6 +106,8 @@ test("observed instance supports optional checks and repeat plans send no duplic
         return new Response("<html/>", {
           headers: { "content-type": "image/jpeg" },
         });
+      if (url.includes("_lastUpdated"))
+        return new Response(null, { status: 501 });
       if (url === root) return new Response(null, { status: 206 });
       return new Response(null, { status: 404 });
     },
@@ -117,6 +119,13 @@ test("observed instance supports optional checks and repeat plans send no duplic
     "match",
   );
   expect(rows.find((c) => c.title === "Rendered instance")?.review).toBe(true);
+  expect(rows.find((c) => c.title === "Updated since")?.problem).toBe(
+    "Unsupported",
+  );
+  expect(rows.find((c) => c.title === "Rendered instance")?.problem).toBe(
+    "Invalid response",
+  );
+  expect(rows.find((c) => c.title === "Study UID search")?.review).toBe(true);
   expect(sent.has(instance)).toBe(false);
   await runRetrievalChecks(
     plan,

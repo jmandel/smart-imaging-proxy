@@ -12,6 +12,9 @@ export const outcomes = [
   "Unverified",
   "Not applicable",
   "Ready",
+  "Unsupported",
+  "Unavailable",
+  "Invalid response",
 ] as const;
 export type Result = (typeof outcomes)[number];
 export type Row = {

@@ -38,6 +38,7 @@ type Series = Link & {
   instance?: Instance[];
 };
 type Study = Link & {
+  meta?: { lastUpdated?: string };
   status?: string;
   subject?: { reference?: string };
   id: string;
@@ -1036,6 +1037,7 @@ function targets() {
         imaging,
         patient,
         uid,
+        lastUpdated: resource.meta?.lastUpdated,
         root: address(root),
         groups: (resource.series ?? []).map((group) => ({
           ...group,

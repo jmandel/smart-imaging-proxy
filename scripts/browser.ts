@@ -142,7 +142,9 @@ async function checkReport(page: Page, total: number) {
     );
   assert.ok(report.includes(total + " released stud"));
   assert.equal(
-    await page.$('tr[data-level="SHALL"][data-result="Review"]'),
+    await page.$(
+      'tr[data-result]:not([data-result="Passed"],[data-result="Not applicable"])',
+    ),
     null,
     report,
   );
@@ -150,8 +152,8 @@ async function checkReport(page: Page, total: number) {
   assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
   if (page.viewport()?.width === 375) {
     const requests = (await page.$$(".call")).length;
-    await page.click('.report-counts button[data-result="Review"]');
-    assert.equal(await page.$('tr[data-result="Passed"]'), null);
+    await page.click('.report-counts button[data-result="Passed"]');
+    assert.equal(await page.$('tr[data-result="Not applicable"]'), null);
     await page.click('.report-counts button[data-result="All"]');
     await page.select('[aria-label="Specification area"]', "FHIR");
     assert.equal((await page.$$(".report-section")).length, 1);

@@ -305,9 +305,9 @@ export function connectionReport(): Snapshot {
         ? "Not applicable"
         : !(f || p.prior)
           ? "Ready"
-          : (f?.review ?? p.prior?.review)
-            ? "Review"
-            : "Passed";
+          : (f?.problem ??
+            p.prior?.problem ??
+            ((f?.review ?? p.prior?.review) ? "Review" : "Passed"));
     observed(
       row(
         area,

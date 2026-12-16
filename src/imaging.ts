@@ -1,3 +1,4 @@
+import { representation } from "./dicom-responses";
 import { consume } from "./diagnostics";
 import { studyContext, validContext } from "./context";
 import { inventory, objectsFromArchive } from "./archive";
@@ -53,6 +54,7 @@ function fixture(study: SyntheticStudy | (typeof art)[number]) {
     }),
   }));
 
+  const started = study.studyDate + "T" + study.studyTime + "-05:00";
   return {
     ...study,
     series,
@@ -73,7 +75,9 @@ function fixture(study: SyntheticStudy | (typeof art)[number]) {
       return bytes;
     },
     uid: syntheticUid(study.id),
-    started: study.studyDate + "T" + study.studyTime + "-05:00",
+    started,
+    // Simulated import time for these immutable studies.
+    lastUpdated: new Date(Date.parse(started) + 3600000).toISOString(),
   };
 }
 const [ct, mr, radiograph, followUp] = studies
@@ -281,6 +285,39 @@ async function search(url: URL, c: Config, g: Grant) {
   const denial = deniedReason(g, patient, c, "s");
   if (denial) return forbidden(c, denial);
 
+  const filters = params.getAll("_lastUpdated");
+  if (filters.length && c.archive)
+    return error(
+      501,
+      "not-supported",
+      "The archive does not expose study update times.",
+    );
+  const bounds = [];
+  for (const filter of filters) {
+    const match =
+      /^(gt|ge|le|lt|eq|ne)?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))$/.exec(
+        filter,
+      );
+    if (!match || !Number.isFinite(Date.parse(match[2])))
+      return error(
+        400,
+        "invalid",
+        "Use an instant with a timezone for _lastUpdated.",
+      );
+    const [, op = "eq", instant] = match;
+    const t = Date.parse(instant);
+    bounds.push(
+      (value: number) =>
+        ({
+          gt: value > t,
+          ge: value >= t,
+          lt: value < t,
+          le: value <= t,
+          eq: value === t,
+          ne: value !== t,
+        })[op],
+    );
+  }
   // Bind continuations to the exact query and grant. A one-use paging
   // condition applies to the entire result set, even after its counter clears.
   const query = new URL(url);
@@ -321,6 +358,15 @@ async function search(url: URL, c: Config, g: Grant) {
     : releasedStudies(c, g, patient);
   const entry = [];
   for (const selected of candidates) {
+    const meta =
+      "lastUpdated" in selected
+        ? { lastUpdated: selected.lastUpdated }
+        : undefined;
+    if (
+      meta &&
+      !bounds.every((matches) => matches(Date.parse(meta.lastUpdated)))
+    )
+      continue;
     const identifier = studyIdentifiers(base, selected.uid, selected.accession);
     const found =
       (patient === c.patient || patient === c.artPatient) &&
@@ -343,6 +389,7 @@ async function search(url: URL, c: Config, g: Grant) {
     const study = {
       resourceType: "ImagingStudy",
       id: selected.id,
+      meta,
       status: "available",
       identifier,
       subject: { reference: patientReference(c, patient) },
@@ -405,13 +452,13 @@ async function search(url: URL, c: Config, g: Grant) {
   return marked(fhir({ ...bundle, total, entry: page }), "search", effect);
 }
 
-// Only one available representation. Honor the most specific acceptable range.
-function accepts(header: string | null) {
+// Score each offered representation using its most specific acceptable range.
+function qualityFor(header: string | null, offered: string, part?: string) {
   let rank = -1,
     quality = 0;
   for (const range of (header || "*/*").split(",")) {
     const [media, ...params] = range.split(";").map((v) => v.trim());
-    const specificity = ["*/*", "multipart/*", "multipart/related"].indexOf(
+    const specificity = ["*/*", offered.split("/")[0] + "/*", offered].indexOf(
       media.toLowerCase(),
     );
     if (specificity < 0) continue;
@@ -424,8 +471,7 @@ function accepts(header: string | null) {
         ] as const;
       }),
     );
-    if (fields.has("type") && fields.get("type") !== "application/dicom")
-      continue;
+    if (fields.has("type") && fields.get("type") !== part) continue;
     const syntax = fields.get("transfer-syntax");
     if (syntax !== undefined && syntax !== "*" && syntax !== EVRLE) continue;
     const q = Number(fields.get("q") ?? 1);
@@ -437,18 +483,18 @@ function accepts(header: string | null) {
       quality = q;
     } else if (priority === rank) quality = Math.max(quality, q);
   }
-  return quality > 0;
+  return quality;
 }
 
 async function retrieve(path: string, req: Request, c: Config, g: Grant) {
   if (path.startsWith("/wado/studies/"))
     return forbidden(c, "Missing study context prefix.");
   const route =
-    /^\/wado\/([^/]+)\/studies\/([^/]+)(?:\/series\/([^/]+)(?:\/instances\/([^/]+))?)?$/.exec(
+    /^\/wado\/([^/]+)\/studies\/([^/]+)(?:\/series\/([^/]+)(?:\/instances\/([^/]+))?)?(?:\/(metadata|rendered|frames\/\d+))?$/.exec(
       path,
     );
   if (!route) return error(404, "not-found", "Unknown WADO-RS path.");
-  const [, assertion, study, group, instance] = route;
+  const [, assertion, study, group, instance, operation] = route;
   const patient =
     c.artPatient && artworks.some((a) => a.uid === study)
       ? c.artPatient
@@ -469,11 +515,44 @@ async function retrieve(path: string, req: Request, c: Config, g: Grant) {
     .filter((i) => !instance || i.uid === instance);
   if (!objects.length)
     return error(404, "not-found", "No matching DICOM object.");
-  if (!accepts(req.headers.get("Accept")))
+  if (
+    operation &&
+    operation !== "metadata" &&
+    (!instance || !["rendered", "frames/1"].includes(operation))
+  )
+    return error(
+      404,
+      "not-found",
+      "Choose an instance and an available frame.",
+    );
+  if (operation && c.archive)
+    return error(
+      501,
+      "not-supported",
+      "The archive adapter supports DICOM file retrieval only.",
+    );
+  const accept = req.headers.get("Accept");
+  const media =
+    operation === "metadata"
+      ? "application/dicom+json"
+      : operation === "rendered"
+        ? qualityFor(accept, "image/jpeg") > qualityFor(accept, "image/png")
+          ? "image/jpeg"
+          : "image/png"
+        : "multipart/related";
+  const part =
+    media === "multipart/related"
+      ? operation
+        ? "application/octet-stream"
+        : "application/dicom"
+      : undefined;
+  if (!qualityFor(accept, media, part))
     return error(
       406,
       "not-supported",
-      "Only Explicit VR Little Endian DICOM is available.",
+      operation
+        ? "Requested representation unavailable."
+        : "Only Explicit VR Little Endian DICOM is available.",
     );
   const effect = c.diagnosticBase
     ? consume(c.diagnosticBase, g.client_id, "retrieval")
@@ -491,6 +570,16 @@ async function retrieve(path: string, req: Request, c: Config, g: Grant) {
           instance,
         )
       : objects.map((i) => selected.bytes.get(i.uid)!);
+  if (operation)
+    return marked(
+      await representation(
+        files,
+        c.base + "/wado/" + assertion + "/studies/" + study,
+        media,
+      ),
+      "retrieval",
+      effect === "partial" ? undefined : effect,
+    );
   const partial = effect === "partial" && files.length > 1;
   const content = (partial ? files.slice(0, -1) : files).flatMap((file) => [
     "--" +

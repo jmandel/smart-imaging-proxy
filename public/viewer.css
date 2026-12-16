@@ -829,9 +829,12 @@
 .server-report [data-result="Passed"] {
   --signal: var(--success);
 }
+.server-report [data-result="Invalid response"],
 .server-report [data-result="Review"] {
   --signal: var(--danger);
 }
+.server-report [data-result="Unavailable"],
+.server-report [data-result="Unsupported"],
 .server-report [data-result="Unverified"] {
   --signal: var(--warning);
 }

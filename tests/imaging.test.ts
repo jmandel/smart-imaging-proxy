@@ -473,3 +473,73 @@ test("each released study has its own signed endpoint and matching DICOM instanc
     ).status,
   ).toBe(403);
 });
+
+test("updated studies use stable import times and strict bounds", async () => {
+  const cfg = { ...c, topology: "unified" as const };
+  const query = async (extra = "") =>
+    (await (await get(search + extra, app, "*/*", cfg)).json()) as any;
+  const all = await query();
+  const times = all.entry
+    .filter((e: any) => e.search.mode === "match")
+    .map((e: any) => e.resource.meta.lastUpdated)
+    .sort();
+  expect(times.length).toBeGreaterThan(1);
+  const after = await query("&_lastUpdated=gt" + times[0]);
+  expect(after.total).toBe(times.length - 1);
+  expect(after.entry).toHaveLength(after.total * 2);
+  expect((await query("&_lastUpdated=gt" + times.at(-1))).total).toBe(0);
+  expect(
+    (await query("&_lastUpdated=ge" + times[0] + "&_lastUpdated=lt" + times[1]))
+      .total,
+  ).toBe(1);
+  expect((await get(search + "&_lastUpdated=gtinvalid")).status).toBe(400);
+});
+
+test("metadata, native pixels and rendering retain the original instance and grant", async () => {
+  const metadata = await get(
+    study + "/metadata",
+    app,
+    "application/dicom+json",
+  );
+  expect(metadata.status).toBe(200);
+  const list = (await metadata.json()) as any[];
+  expect(list).toHaveLength(42);
+  const first = list[0];
+  expect(first["0020000D"]).toEqual({ vr: "UI", Value: [uid] });
+  expect(first["00020010"]).toBeUndefined();
+  expect(first["00100010"].Value[0].Alphabetic).toBeTruthy();
+  const frame = first["7FE00010"].BulkDataURI.slice(base.length);
+  const path = frame.replace(/\/frames\/1$/, "");
+  const original = await get(path);
+  const file = parseDicom(
+    multipart(await original.bytes(), original.headers.get("content-type")!)[0]
+      .bytes,
+  );
+  const px = file.elements.x7fe00010;
+  const response = await get(
+    frame,
+    app,
+    'multipart/related; type="application/octet-stream"',
+  );
+  const [part] = multipart(
+    await response.bytes(),
+    response.headers.get("content-type")!,
+    "application/octet-stream",
+  );
+  expect(
+    Buffer.compare(
+      part.bytes,
+      file.byteArray.subarray(px.dataOffset, px.dataOffset + px.length),
+    ),
+  ).toBe(0);
+  expect((await get(path + "/frames/2")).status).toBe(404);
+  expect((await get(frame, app, "application/dicom")).status).toBe(406);
+  expect((await get(path + "/rendered", app, "image/*;q=0")).status).toBe(406);
+  const jpeg = await get(path + "/rendered", app, "image/png;q=0.3,image/jpeg");
+  expect(jpeg.headers.get("content-type")).toBe("image/jpeg");
+  expect([...(await jpeg.bytes()).slice(0, 2)]).toEqual([255, 216]);
+  for (const url of [path + "/metadata", path + "/rendered", frame]) {
+    expect((await get(url, null)).status).toBe(401);
+    expect((await get(url, { ...app, client_id: "other" })).status).toBe(403);
+  }
+});

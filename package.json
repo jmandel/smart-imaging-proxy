@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "dicom-parser": "^1.8.21",
+    "fast-png": "^8.0.0",
     "jose": "^6.3.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

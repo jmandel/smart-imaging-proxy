@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { areas, outcomes, type Row } from "./payload-checks";
 import { plainText, saveHTML, shareURL, type Snapshot } from "./report-data";
-const icons = ["✓", "!", "?", "–", "○"];
+const icons = ["✓", "!", "?", "–", "○", "–", "?", "×"];
 function Tools({ data, standalone }: { data: Snapshot; standalone: boolean }) {
   const [url, link] = useState("");
   const [notice, say] = useState("");

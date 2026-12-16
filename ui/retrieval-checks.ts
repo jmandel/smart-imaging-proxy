@@ -7,6 +7,7 @@ type Group = { uid: string; instance?: Item[] };
 type Outcome = Pick<Finding, "detail" | "review"> & {
   image?: boolean;
   inconclusive?: boolean;
+  problem?: "Unsupported" | "Invalid response" | "Unavailable";
   metrics?: {
     files: number;
     syntaxErrors: number;
@@ -157,6 +158,7 @@ type Check = {
 };
 export type Evidence = Outcome & { requestId?: string; status: number };
 export type Target = {
+  lastUpdated?: string;
   imaging: string;
   patient: string;
   uid?: string;
@@ -268,6 +270,19 @@ export function planChecks(
   // one file for every URL cannot pass the series check by accident.
   const weight = (size: number) =>
     size > 1 && size <= 64 ? size : size === 1 ? 65 : size || Infinity;
+  // Use one request per patient and imaging server. When possible, split
+  // observed update times so a server that always returns zero cannot pass.
+  const ranges = new Map<string, { first: number; last: number }>();
+  for (const t of targets) {
+    const time = Date.parse(t.lastUpdated ?? "");
+    if (!Number.isFinite(time)) continue;
+    const key = JSON.stringify([t.imaging, t.patient]);
+    const range = ranges.get(key);
+    ranges.set(key, {
+      first: Math.min(time, range?.first ?? time),
+      last: Math.max(time, range?.last ?? time),
+    });
+  }
   const origins = new Set(targets.map((t) => t.imaging));
   for (const [
     i,
@@ -288,7 +303,12 @@ export function planChecks(
         ...params,
         _include: "ImagingStudy:endpoint",
       });
-    const cutoff = now.toISOString();
+    const range = ranges.get(scope);
+    const split = range && range.last - range.first >= 2000;
+    const threshold = split
+      ? Math.floor((range.first + range.last) / 2000) * 1000
+      : now.getTime();
+    const cutoff = new Date(threshold).toISOString();
     offer(scope + "time", {
       title: "Updated since",
       recommended: true,
@@ -300,7 +320,7 @@ export function planChecks(
           results.some(
             (r) =>
               r.meta?.lastUpdated &&
-              Date.parse(r.meta.lastUpdated) <= now.getTime(),
+              Date.parse(r.meta.lastUpdated) <= threshold,
           )
         )
           return review(
@@ -314,9 +334,14 @@ export function planChecks(
           return inconclusive(
             "Matches lack meta.lastUpdated. Cannot tell whether the server honored the time filter.",
           );
+        if (split && !results.length)
+          return inconclusive(
+            "No matches, although the original search included a later update. Check the filter and whether the released data changed.",
+          );
         return {
           detail: results.length
-            ? "All first-page matches are newer than the cutoff."
+            ? results.length +
+              " first-page matches. All are newer than the cutoff."
             : "No first-page matches after the check started, consistent with filtering.",
         };
       },
@@ -497,28 +522,42 @@ async function execute(c: Check, get: FetchCheck): Promise<Evidence> {
     return {
       status,
       requestId,
-      ...review(
-        c.recommended && [400, 404, 405, 406, 501].includes(status)
-          ? "Unavailable for this sample or representation."
-          : problem || "Inspect the path and response in API requests.",
-      ),
+      ...(c.recommended && [405, 501].includes(status)
+        ? {
+            problem: "Unsupported" as const,
+            detail:
+              "The server does not support this recommended operation at this endpoint.",
+          }
+        : c.recommended && [404, 406].includes(status)
+          ? {
+              problem: "Unavailable" as const,
+              detail:
+                problem ??
+                "The resource was not found for this sample. Other studies may support it.",
+            }
+          : review(
+              problem || "Inspect the path and response in API requests.",
+            )),
     };
   }
   try {
     const bytes = await read(response);
+    const outcome = bytes
+      ? c.inspect!(bytes, response.headers.get("content-type") || "")
+      : inconclusive(
+          "Stopped at the client’s 128 MiB limit. Response unverified.",
+        );
     return {
       status,
       requestId,
-      ...(bytes
-        ? c.inspect!(bytes, response.headers.get("content-type") || "")
-        : inconclusive(
-            "Stopped at the client’s 128 MiB limit. Response unverified.",
-          )),
+      ...outcome,
+      problem: outcome.review ? "Invalid response" : undefined,
     };
   } catch {
     return {
       status,
       requestId,
+      problem: "Invalid response",
       ...review(
         "Could not read the response. Check the media type and response format.",
       ),
@@ -527,6 +566,7 @@ async function execute(c: Check, get: FetchCheck): Promise<Evidence> {
 }
 export type CheckFinding = Finding & {
   inconclusive?: boolean;
+  problem?: "Unsupported" | "Invalid response" | "Unavailable";
   recommended?: boolean;
   source: "Skipped" | "Reused" | "Requested";
 };
@@ -561,6 +601,7 @@ export async function runRetrievalChecks(
       source: prior ? "Reused" : "Requested",
       requestId: result.requestId,
       review: result.review,
+      problem: result.problem,
       inconclusive: result.inconclusive,
       detail: [
         sample,
