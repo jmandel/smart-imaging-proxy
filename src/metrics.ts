@@ -272,6 +272,8 @@ export function snapshot(
   params: URLSearchParams,
   now = Date.now(),
 ) {
+  const focusSandbox = params.get("focusSandbox");
+  const focusClient = focusSandbox ? params.get("focusClient") : null;
   const start = Math.floor(now / minute) - minutes + 1,
     bucketMinutes = minutes <= 60 ? 1 : minutes <= 2880 ? 60 : 1440;
   const bucketIndex = (m: number) => Math.floor(m / bucketMinutes);
@@ -306,6 +308,8 @@ export function snapshot(
   for (const r of db
     .query("SELECT * FROM activity_counts_v1 WHERE minute BETWEEN ? AND ?")
     .iterate(start, start + minutes - 1) as Iterable<Row>) {
+    if (focusSandbox && r.sandbox !== focusSandbox) continue;
+    if (focusClient && r.client !== focusClient) continue;
     totals.add(r);
     series[bucketIndex(r.minute) - bucketIndex(start)].add(r);
     const key = r.mode + "/" + r.operation;
@@ -346,6 +350,7 @@ export function snapshot(
     apps.set(r.client, app);
   }
   const events: Entry[] = [];
+  let retained = 0;
   const finished = totals.finish();
   const buckets = series.map((b, i) => ({
     at: iso((bucketIndex(start) + i) * bucketMinutes * minute),
@@ -357,6 +362,12 @@ export function snapshot(
   const sandboxes = new Set<string>(),
     conditions = new Set<string>(),
     statuses = new Set<number>();
+  const terms = (params.get("q") || "")
+    .trim()
+    .toLowerCase()
+    .slice(0, 240)
+    .split(/\s+/)
+    .filter(Boolean);
   const filters = [
     "sandbox",
     "client",
@@ -377,13 +388,17 @@ export function snapshot(
     event: string;
   }>) {
     if (!row.base.startsWith(origin + "/s/")) continue;
-    const e: Detail = JSON.parse(row.event);
     const sandbox = row.base.slice(origin.length + 3);
+    if (focusSandbox && sandbox !== focusSandbox) continue;
+    const client = alias(row.base, row.client);
+    if (focusClient && client !== focusClient) continue;
+    // Owner consoles show the newest 100 rows, then filter within that set.
+    if (focusSandbox && retained++ >= 100) break;
+    const e: Detail = JSON.parse(row.event);
     sandboxes.add(sandbox);
     if (e.condition) conditions.add(e.condition);
     statuses.add(e.status);
     if (events.length === 500) continue;
-    const client = alias(row.base, row.client);
     const app = apps.get(client);
     const entry: Entry = {
       ...e,
@@ -421,12 +436,34 @@ export function snapshot(
       )
     )
       continue;
+    if (terms.length) {
+      const fields = [
+        entry.requestId,
+        entry.grantId,
+        entry.name,
+        entry.sandbox,
+        entry.client,
+        entry.mode,
+        entry.operation,
+        entry.status,
+        entry.method,
+        entry.path,
+        entry.note,
+        entry.condition,
+        ...entry.checks,
+      ]
+        .join(" ")
+        .toLowerCase();
+      if (!terms.every((term) => fields.includes(term))) continue;
+    }
     events.push(entry);
   }
   return {
-    history: db
-      .query("SELECT * FROM activity_daily_v1 ORDER BY day DESC")
-      .all() as Day[],
+    history: focusSandbox
+      ? []
+      : (db
+          .query("SELECT * FROM activity_daily_v1 ORDER BY day DESC")
+          .all() as Day[]),
     asOf: iso(now),
     coverageStart: iso(coverage.started),
     from: iso(start * minute),

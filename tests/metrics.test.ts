@@ -124,6 +124,39 @@ test("organizer counts survive capping and clearing detail. Filters apply before
     record(base, "", { ...event, grantId: undefined, status: 502, ms: 1000 });
     const all = await read(origin);
     expect(all.events.length).toBe(500);
+    const sandboxView = await read(origin, "?focusSandbox=demo");
+    expect(sandboxView.events.length).toBe(100);
+    expect(sandboxView.totals.requests).toBe(631);
+    expect(sandboxView.history).toEqual([]);
+    const appView = await read(
+      origin,
+      "?focusSandbox=demo&focusClient=" + first.apps[0].client,
+    );
+    expect(appView.apps.length).toBe(1);
+    expect(appView.events.length).toBe(100);
+    expect(appView.totals.requests).toBe(130);
+    expect((await read(origin, "?focusSandbox=other")).totals.requests).toBe(0);
+    expect(
+      (await read(origin, "?q=" + grantId.slice(0, 18))).events.length,
+    ).toBe(100);
+    expect((await read(origin, "?q=503%20retrieval.503")).events.length).toBe(
+      500,
+    );
+    const view = async (params: string) =>
+      (
+        await fetch(
+          origin + "/api/admin/activity?view=activity&sandbox=demo&" + params,
+          { headers },
+        )
+      ).json();
+    const activity = await view(
+      "client=" + first.apps[0].client + "&grantId=" + grantId,
+    );
+    expect(activity.events.length).toBe(100);
+    expect(activity.events.every((e: any) => e.grantId === grantId)).toBe(true);
+    expect(activity.apps).toBeUndefined();
+    expect((await view("")).events.length).toBe(100);
+    expect((await view("client=missing")).events.length).toBe(0);
     expect(all.totals).toMatchObject({
       activeApps: 6,
       activeSandboxes: 1,

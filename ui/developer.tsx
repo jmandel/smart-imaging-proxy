@@ -131,73 +131,192 @@ function operation({ path, operation }: EventRow) {
 export function ActivityRow({
   row,
   prefix,
+  layout = "all",
+  actions,
   related,
   onRelated,
 }: {
   row: EventRow;
   prefix?: ReactNode;
+  layout?: "app" | "sandbox" | "all";
+  actions?: ReactNode;
   related?: number;
   onRelated?: () => void;
 }) {
   const [stage, effect] = row.condition?.split(".") ?? [];
+  const time = new Date(row.at);
+  const result = row.condition
+    ? "Simulated · " + (effects[stage]?.[effect] || row.condition)
+    : row.reason || row.note;
+  const status = (
+    <span
+      className={
+        row.status >= 400 || row.status === 206 || !row.status
+          ? "issue"
+          : "success"
+      }
+    >
+      {row.status || "Unknown"}
+    </span>
+  );
+  const timestamp = time.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
   return (
-    <details className="trace">
-      <summary>
-        <span
-          className={
-            row.status >= 400 || row.status === 206 || !row.status
-              ? "issue"
-              : "success"
-          }
-        >
-          {row.status || "Unknown"}
-        </span>{" "}
-        <strong>{operation(row)}</strong>
-        {row.condition && (
-          <b>Simulated · {effects[stage]?.[effect] || row.condition}</b>
-        )}
-        <time dateTime={row.at}>
-          {new Date(row.at).toLocaleString()} · {row.ms} ms
-          {prefix && <> · {prefix}</>}
-          {row.client && (prefix ? " · " : " · App ") + row.client}
-          {row.mode &&
-            row.mode !== row.client &&
-            " · " + (row.mode === "unknown" ? "Unattributed" : row.mode)}
-        </time>
-        {(row.reason || row.note) && (
-          <span className="trace-note">{row.reason || row.note}</span>
-        )}
-      </summary>
-      <p>
-        <code>
-          {row.method} {row.path}
-        </code>
-      </p>
-      Request ID <Copy value={row.requestId} />
-      {row.checks?.length ? (
-        <ul>
-          {row.checks.map((check, i) => (
-            <li key={i}>{check}</li>
-          ))}
-        </ul>
+    <details className={"trace" + (prefix ? " compact-trace" : "")}>
+      {prefix ? (
+        <summary className="trace-grid">
+          <time dateTime={row.at} title={time.toLocaleString()}>
+            {timestamp}
+          </time>
+          {status}
+          <code>{row.method}</code>
+          <strong>{operation(row)}</strong>
+          {layout === "all" ? (
+            <span className="trace-site">{prefix}</span>
+          ) : (
+            <code className="trace-site" title={row.grantId}>
+              {row.grantId?.replace(/^gr_/, "").slice(0, 8) || "—"}
+            </code>
+          )}
+          {layout === "app" ? (
+            <code className="trace-app" title={row.path}>
+              {row.path}
+            </code>
+          ) : (
+            <span className="trace-app" title={row.client}>
+              {row.client}
+            </span>
+          )}
+          {layout === "app" ? (
+            <code className="trace-mode" title={row.requestId}>
+              {row.requestId.replace(/^rq_/, "").slice(0, 8)}
+            </code>
+          ) : (
+            <span className="trace-mode">
+              {row.mode === row.client ? "—" : row.mode}
+            </span>
+          )}
+          <span
+            className={"trace-result" + (row.condition ? " simulated" : "")}
+            title={result}
+          >
+            {result || "—"}
+          </span>
+          <span className="trace-ms">{row.ms} ms</span>
+        </summary>
       ) : (
-        <p>No checks recorded.</p>
+        <summary>
+          {status} <strong>{operation(row)}</strong>
+          {row.condition && <b>{result}</b>}
+          <time dateTime={row.at}>
+            {timestamp} · {row.ms} ms
+            {row.client && " · App " + row.client}
+            {row.mode &&
+              row.mode !== row.client &&
+              " · " + (row.mode === "unknown" ? "Unattributed" : row.mode)}
+          </time>
+          {(row.reason || row.note) && (
+            <span className="trace-note">{row.reason || row.note}</span>
+          )}
+        </summary>
       )}
-      {next(row) && <p>{next(row)}</p>}
-      {row.grantId && (
-        <p>
-          Grant <code>{row.grantId}</code>
-        </p>
-      )}
+      <div className="trace-detail">
+        <div>
+          <code>
+            {row.method} {row.path}
+          </code>
+          {prefix && (
+            <p>
+              {prefix} · {row.client}
+              {row.mode !== row.client ? " · " + row.mode : ""}
+            </p>
+          )}
+          <div className="trace-id">
+            Request ID <Copy value={row.requestId} />
+          </div>
+          {row.grantId && (
+            <div className="trace-id">
+              Grant ID <Copy value={row.grantId} />
+            </div>
+          )}
+        </div>
+        <div>
+          {prefix && result && <strong>{result}</strong>}
+          {row.checks?.length ? (
+            <ul>
+              {row.checks.map((check, i) => (
+                <li key={i}>{check}</li>
+              ))}
+            </ul>
+          ) : (
+            <p>No checks recorded.</p>
+          )}
+          {next(row) && <p>{next(row)}</p>}
+          {actions}
+        </div>
+      </div>
       {!!related && onRelated && (
         <button type="button" onClick={onRelated}>
-          Show this grant ({related} related)
+          Grant timeline ({related + 1} requests)
         </button>
       )}
     </details>
   );
 }
 
+export function ActivityDialog({
+  title,
+  subtitle,
+  close,
+  children,
+}: {
+  title: string;
+  subtitle: string;
+  close: () => void;
+  children: ReactNode;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const el = dialog.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+  return (
+    <dialog
+      ref={dialog}
+      className="activity-modal"
+      aria-label={title}
+      onCancel={(e) => {
+        e.preventDefault();
+        e.currentTarget.close();
+        close();
+      }}
+    >
+      <div className="modal-title">
+        <div>
+          <h3>{title}</h3>
+          <span>{subtitle}</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            dialog.current?.close();
+            close();
+          }}
+        >
+          Close
+        </button>
+      </div>
+      {children}
+    </dialog>
+  );
+}
 const activityLink =
   new URLSearchParams(location.search).get("activity") === "1";
 // Read this before app.tsx removes the private fragment from the address bar.
@@ -205,16 +324,18 @@ const linkedRequest = activityLink
   ? new URLSearchParams(location.hash.slice(1)).get("request") || ""
   : "";
 const empty: EventRow[] = [];
-function LiveActivity({
+export function LiveActivity({
   url,
   secret,
   initial = empty,
+  chronological = false,
   onClear,
   onConditions,
 }: {
   url: string;
   secret: string;
   initial?: EventRow[];
+  chronological?: boolean;
   onClear?: () => void;
   onConditions?: (rules: Rules, expiry?: string) => void;
 }) {
@@ -316,7 +437,6 @@ function LiveActivity({
       counts.set(row.grantId, (counts.get(row.grantId) || 0) + 1);
   const filtered = rows.filter(
     (row) =>
-      (!grant || row.grantId === grant) &&
       (!kind ||
         (kind === "simulated"
           ? row.condition
@@ -327,6 +447,9 @@ function LiveActivity({
         row.path,
         row.status,
         row.requestId,
+        row.grantId,
+        row.condition,
+        ...(row.checks || []),
         row.client,
         row.mode,
         row.note,
@@ -386,7 +509,7 @@ function LiveActivity({
         <input
           type="search"
           aria-label="Search activity"
-          placeholder="Operation or request ID"
+          placeholder="Request ID, grant ID, operation…"
           value={query}
           onChange={(e) => search(e.target.value)}
         />
@@ -401,29 +524,40 @@ function LiveActivity({
         </select>
       </div>
       {grant && (
-        <button type="button" onClick={() => scope("")}>
-          Show all grants
-        </button>
+        <ActivityDialog
+          title="Grant timeline"
+          subtitle={grant}
+          close={() => scope("")}
+        >
+          <p>Oldest first · Requests in this activity view</p>
+          {rows
+            .filter((r) => r.grantId === grant)
+            .map((r) => (
+              <ActivityRow key={r.requestId} row={r} />
+            ))}
+        </ActivityDialog>
       )}
       <div className="live-list" ref={pane}>
         {!filtered.length && (updated || paused) && (
           <p>
             {query && query === linkedRequest
               ? "No request with this ID is in the app’s recent activity. It may have expired or reached the server before we could identify the app. Clear the search to see other requests."
-              : rows.length
-                ? "No matching requests."
-                : "No requests yet. Try connecting an app."}
+              : chronological
+                ? "No retained requests for this grant."
+                : rows.length
+                  ? "No matching requests."
+                  : "No requests yet. Try connecting an app."}
           </p>
         )}
-        {filtered.reverse().map((row) => (
+        {(chronological ? filtered : filtered.reverse()).map((row) => (
           <ActivityRow
             key={row.requestId}
             row={row}
-            related={row.grantId && !grant ? counts.get(row.grantId)! - 1 : 0}
+            related={
+              row.grantId && !chronological ? counts.get(row.grantId)! - 1 : 0
+            }
             onRelated={() => {
               scope(row.grantId!);
-              search("");
-              filter("");
             }}
           />
         ))}

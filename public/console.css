@@ -1019,3 +1019,523 @@ a.layout-option {
     max-width: 100%;
   }
 }
+body:has(.activity-modal[open]) {
+  overflow: hidden;
+}
+.activity-modal {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--rule);
+  width: min(46rem, 95vw);
+  max-width: 95vw;
+  max-height: 92dvh;
+  padding: 0 clamp(0.85rem, 3vw, 1.7rem) 1rem;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.activity-modal::backdrop {
+  background: rgb(8 12 18/0.52);
+}
+.modal-title {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 0.8rem;
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  padding: 1rem 0;
+  z-index: 2;
+}
+.modal-title h3 {
+  margin: 0;
+  font-size: 1.45rem;
+}
+.modal-title span {
+  font-size: 0.92rem;
+}
+.activity-modal .live-list {
+  max-height: 45dvh;
+  overscroll-behavior: contain;
+}
+.organizer .explorer {
+  margin: 1.2rem 0;
+}
+.organizer .browse {
+  gap: 0;
+  border-bottom: 1px solid var(--rule);
+}
+.organizer .browse button {
+  border: 0;
+  background: none;
+  padding: 0.8rem 0.9rem;
+  font-size: 1rem;
+  border-bottom: 3px solid transparent;
+}
+.organizer .browse button[aria-pressed="true"] {
+  border-color: currentColor;
+  color: var(--accent);
+}
+.organizer .lookup {
+  margin-top: 1rem;
+}
+.organizer .lookup input {
+  flex: 1 1 18rem;
+  min-width: 0;
+  margin: 0;
+}
+.organizer .facets {
+  grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr));
+  gap: 0.5rem;
+  margin: 0.8rem 0;
+}
+.organizer .roster {
+  display: grid;
+  gap: 0.65rem;
+  grid-template-columns: repeat(auto-fill, minmax(min(16rem, 100%), 1fr));
+  margin-top: 1rem;
+}
+.organizer .roster button {
+  text-align: left;
+  padding: 1rem;
+  display: grid;
+  gap: 0.25rem;
+  align-content: start;
+  font-weight: 400;
+  border-color: var(--line);
+}
+.organizer .roster button:hover {
+  border-color: var(--accent);
+}
+.organizer .roster strong {
+  color: var(--accent);
+  font-size: 1.05rem;
+}
+.organizer .query-summary {
+  margin-block: 1rem;
+  font-size: 0.92rem;
+}
+.organizer .stages {
+  padding: 0.9rem 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.9rem;
+}
+.organizer .history .tools {
+  margin-top: 1rem;
+}
+.organizer .trace-actions {
+  margin: 0.7rem 0;
+}
+.organizer .trace-actions button:first-child {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+@media (max-width: 540px) {
+  .organizer .browse button {
+    padding: 0.6rem 0.43rem;
+    font-size: 0.84rem;
+  }
+  .organizer .facets {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .organizer .tools.lookup input {
+    flex-basis: 100%;
+  }
+}
+/* The activity workspace uses the available viewport, including on short lists. */
+body:has(.organizer) .wrap {
+  width: min(1680px, 96%);
+}
+body:has(.organizer) header.wrap {
+  padding: 0.55rem 0;
+  margin-bottom: 0.75rem;
+}
+body:has(.organizer) .site-footer {
+  display: none;
+}
+.organizer .admin-title {
+  margin-bottom: 0.75rem;
+}
+.organizer .admin-title > div {
+  margin-right: auto;
+  min-width: 0;
+}
+.organizer .admin-title h1 {
+  margin: 0;
+  font-size: clamp(1.45rem, 2vw, 2rem);
+  letter-spacing: -0.035em;
+}
+.organizer .tools small {
+  font-size: 0.72rem;
+  letter-spacing: 0.035em;
+}
+.organizer .tools button,
+.trace-detail .copy button {
+  font-size: 0.82rem;
+  padding: 0.33rem 0.65rem;
+}
+.organizer .readouts {
+  margin-top: 0.75rem;
+}
+.organizer .readouts button {
+  padding: 0.6rem 0.8rem;
+  font-size: 0.82rem;
+}
+.organizer .readouts button b {
+  font-size: 1.32rem;
+  margin-top: 0.2rem;
+}
+.organizer .scale {
+  margin: 0.5rem 0 0.2rem;
+}
+.organizer .bars {
+  height: clamp(3.2rem, 8vh, 6rem);
+}
+.organizer .bars + .scale {
+  margin-top: 0.15rem;
+}
+.organizer .chart-hint {
+  font-size: 0.8rem;
+  margin: 0.15rem 0 0.55rem;
+}
+.organizer .history,
+.organizer .stages {
+  display: inline-block;
+  vertical-align: top;
+  border: 0;
+  margin: 0.55rem 1.2rem 0 0;
+  padding: 0;
+  font-size: 0.85rem;
+  max-width: 100%;
+}
+.organizer :is(.history, .stages)[open] {
+  display: block;
+  width: 100%;
+  margin-right: 0;
+}
+.organizer :is(.history, .stages) > summary {
+  font-size: 0.85rem;
+}
+.organizer .explorer {
+  min-height: 100svh;
+  margin: 0.75rem 0 0;
+  overflow-anchor: none;
+}
+.organizer .browse button {
+  padding: 0.5rem 0.9rem;
+  font-size: 0.93rem;
+}
+.organizer .lookup,
+.organizer .facets,
+.organizer .query-summary {
+  margin: 0.5rem 0;
+}
+.organizer .lookup input,
+.organizer .facets select {
+  height: 2rem;
+  font-size: 0.87rem;
+  padding: 0.25rem 0.55rem;
+}
+.organizer .facets select {
+  margin-top: 0.1rem;
+}
+.organizer .facets label,
+.organizer .query-summary {
+  font-size: 0.8rem;
+}
+.scope-note {
+  border-top: 1px solid var(--line);
+  padding-top: 0.6rem;
+  font-size: 0.85rem;
+}
+.trace-grid {
+  display: grid;
+  grid-template-columns:
+    1.15rem 8.6rem 3.7rem 4rem minmax(8rem, 1.1fr) minmax(5rem, 0.8fr)
+    minmax(6rem, 1fr) minmax(5.3rem, 0.85fr) minmax(7rem, 1.7fr) 5rem;
+  gap: 0.45rem;
+  align-items: center;
+  padding: 0.38rem 0.5rem;
+  line-height: 1.35;
+  font-size: 0.83rem;
+}
+.trace-grid > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.trace-grid::before {
+  content: "";
+}
+.trace-grid > :last-child {
+  text-align: right;
+}
+.trace-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--tint);
+  color: var(--ink);
+  font-size: 0.77rem;
+  font-weight: 650;
+  border-bottom: 1px solid var(--rule);
+}
+.organizer .compact-trace {
+  padding: 0;
+  border-color: var(--line);
+}
+.trace-grid::-webkit-details-marker {
+  display: none;
+}
+.compact-trace .trace-grid {
+  font-weight: 400;
+  cursor: pointer;
+  list-style: none;
+}
+.compact-trace .trace-grid:before {
+  content: "▸";
+  text-align: center;
+  color: var(--accent);
+}
+.compact-trace[open] .trace-grid:before {
+  content: "▾";
+}
+.compact-trace .trace-grid:is(:hover, :focus-visible),
+.compact-trace[open] .trace-grid {
+  background: var(--tint);
+}
+.compact-trace .trace-grid time {
+  font-size: 0.8rem;
+  margin: 0;
+}
+.compact-trace .trace-grid code {
+  font-size: 0.78rem;
+}
+.trace-grid .issue,
+.trace-grid .success {
+  justify-self: start;
+  font-weight: 700;
+  padding: 0.05rem 0.36rem;
+  font-size: 0.81rem;
+  font-variant-numeric: tabular-nums;
+}
+.trace-grid .issue {
+  background: color-mix(in srgb, var(--red) 14%, var(--panel));
+}
+.trace-grid .success {
+  background: color-mix(in srgb, var(--blue) 10%, var(--panel));
+}
+.trace-grid .simulated {
+  color: var(--accent);
+}
+.trace-detail {
+  font-size: 0.86rem;
+  line-height: 1.4;
+  padding: 0.55rem 0.35rem;
+}
+.trace-detail p,
+.trace-detail ul {
+  margin: 0.35rem 0;
+}
+.trace-detail ul {
+  padding-left: 1.2rem;
+}
+.trace-detail .copy {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+}
+.trace-detail .copy code {
+  flex: 0 1 auto;
+  min-width: 0;
+  width: auto;
+  overflow-wrap: anywhere;
+}
+.trace-detail .copy button {
+  margin: 0;
+  font-size: 0.75rem;
+  padding: 0.16rem 0.4rem;
+}
+.trace-id {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.4rem;
+  font-size: 0.8rem;
+}
+.compact-trace .trace-detail {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+  padding: 0.8rem 1.9rem;
+  background: var(--panel);
+  border-left: 3px solid var(--accent);
+}
+.trace-detail > div {
+  min-width: 0;
+}
+.organizer .trace-actions {
+  margin: 0.4rem 0 0;
+}
+@media (max-width: 1040px) {
+  .trace-grid {
+    grid-template-columns:
+      1rem 8.3rem 3rem 3.25rem minmax(7rem, 1fr) minmax(4rem, 0.7fr)
+      minmax(5rem, 1fr) 4.6rem;
+    gap: 0.35rem;
+  }
+  .trace-grid > :nth-child(7),
+  .trace-grid > :nth-child(8) {
+    display: none;
+  }
+  .compact-trace .trace-detail {
+    padding: 0.75rem;
+  }
+}
+@media (max-width: 760px) {
+  body:has(.organizer) .wrap {
+    width: 94%;
+  }
+  .organizer .readouts button {
+    padding: 0.45rem;
+  }
+  .organizer .browse button {
+    font-size: 0.83rem;
+    padding: 0.5rem 0.4rem;
+  }
+  .organizer .facets {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .organizer .facets select,
+  .organizer .lookup input {
+    font-size: 1rem;
+    height: 2.35rem;
+  }
+  .trace-head {
+    display: none;
+  }
+  .trace-grid {
+    grid-template-columns: 0.6rem 2.45rem 1fr 4.35rem;
+    gap: 0.22rem 0.4rem;
+    font-size: 0.78rem;
+    padding: 0.45rem 0;
+  }
+  .trace-grid time {
+    grid-column: 3;
+    grid-row: 2;
+  }
+  .trace-grid .trace-ms {
+    grid-column: 4;
+    grid-row: 1;
+  }
+  .trace-grid strong {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .trace-grid code {
+    grid-column: 4;
+    grid-row: 2;
+    text-align: right;
+  }
+  .trace-grid .trace-app {
+    grid-column: 3/-1;
+    grid-row: 3;
+  }
+  .trace-grid .trace-site {
+    display: none;
+  }
+  .compact-trace .trace-detail {
+    grid-template-columns: 1fr;
+    gap: 0.35rem;
+  }
+  .trace-id .copy {
+    flex-basis: 100%;
+  }
+}
+main details.trace {
+  margin: 0;
+}
+.organizer .toggle-chart {
+  background: transparent;
+  border: 0;
+  color: var(--accent);
+  font-size: 0.81rem;
+  padding: 0.4rem 0;
+}
+.organizer .minor-metrics {
+  display: inline-flex;
+  margin: 0.25rem 1.1rem 0.25rem 0;
+  vertical-align: middle;
+}
+.organizer .toggle-chart[aria-expanded="false"] {
+  margin-right: 1rem;
+}
+.organizer .minor-metrics small {
+  color: var(--text);
+  text-transform: none;
+  letter-spacing: normal;
+  margin: 0;
+}
+.organizer .show-filters {
+  display: none;
+}
+.organizer.scoped .readouts button {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.25rem;
+}
+.organizer.scoped .readouts button b {
+  margin: 0;
+  font-size: 1.04rem;
+}
+.organizer .scope-note {
+  font-size: 0.8rem;
+}
+@media (min-width: 1041px) {
+  .scoped .trace-grid {
+    grid-template-columns:
+      1.15rem 8.6rem 3.7rem 4rem minmax(8rem, 1fr)
+      5.1rem minmax(8rem, 1.6fr) minmax(5.3rem, 0.8fr) minmax(7rem, 1.5fr)
+      5rem;
+  }
+}
+@media (max-width: 760px) {
+  .organizer .admin-title > div {
+    width: 100%;
+  }
+  .organizer .minor-metrics {
+    display: flex;
+    margin: 0;
+  }
+  .organizer .show-filters {
+    display: block;
+  }
+  .organizer .facets:not(.expanded) {
+    display: none;
+  }
+  .organizer .tools.lookup button {
+    font-size: 0.78rem;
+    padding-inline: 0.46rem;
+  }
+  .organizer .readouts button {
+    font-size: 0.75rem;
+  }
+  .organizer .tools small {
+    font-size: 0.68rem;
+  }
+  .organizer .admin-title > span {
+    font-size: 0.76rem;
+  }
+  .trace-grid code.trace-app {
+    grid-column: 3/-1;
+    grid-row: 3;
+    text-align: left;
+  }
+}

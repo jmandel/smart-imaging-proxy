@@ -260,6 +260,29 @@ export function adminActivity(origin: string, params: URLSearchParams) {
   const minutes = Number(params.get("minutes") ?? 15);
   if (![15, 60, 1440, 2880, historyMinutes].includes(minutes))
     return json({ error: "invalid_window" }, 400);
+  if (params.get("view") === "activity") {
+    const sandbox = params.get("sandbox");
+    if (!sandbox) return json({ error: "missing_sandbox" }, 400);
+    const db = storage(origin),
+      base = origin + "/s/" + sandbox;
+    const alias = params.get("client"),
+      grant = params.get("grantId");
+    let client: string | undefined;
+    if (alias) {
+      // Resolve the public alias within this sandbox only. Never send a client ID.
+      const candidates = db
+        .query("SELECT DISTINCT client FROM developer_events WHERE base=?")
+        .all(base) as { client: string }[];
+      client = candidates.find(
+        (row) => identity(base, row.client).client === alias,
+      )?.client;
+      if (!client) return json({ events: [] });
+    }
+    const rows = events(db, base, client);
+    return json({
+      events: grant ? rows.filter((e) => e.grantId === grant) : rows,
+    });
+  }
   return json(snapshot(storage(origin), origin, minutes, params));
 }
 export function record(

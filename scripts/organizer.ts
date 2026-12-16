@@ -80,14 +80,76 @@ try {
   await click("Clear filters");
   await click("48 h");
   await page.waitForSelector(".trace");
-  await page.click(".apps summary");
-  await page.waitForSelector(".apps td button");
-  await click("Reference client");
+  await page.$eval(".browse", (el) => el.scrollIntoView());
+  const y = await page.evaluate(() => window.scrollY);
+  for (const [label, name] of [
+    ["Sandboxes ·", "demo"],
+    ["Apps ·", "Reference client"],
+  ]) {
+    await click(label);
+    await page.waitForSelector(".roster button");
+    assert.equal(await page.evaluate(() => window.scrollY), y);
+    const opened = new Promise<import("puppeteer-core").Page>(
+      (resolve, reject) =>
+        page.once("popup", (child) =>
+          child ? resolve(child) : reject(Error("No activity tab")),
+        ),
+    );
+    await click(name);
+    const activity = await opened;
+    await activity.waitForSelector(".scoped .trace", { timeout: 6000 });
+    assert.ok(!activity.url().includes(key));
+    assert.equal(new URL(activity.url()).searchParams.get("sandbox"), "demo");
+    assert.equal(
+      new URL(activity.url()).searchParams.has("client"),
+      name !== "demo",
+    );
+    assert.ok(await activity.evaluate(() => !window.opener));
+    assert.equal(await activity.$("dialog"), null);
+    assert.ok(
+      await activity.$eval(
+        ".trace",
+        (e) => e.getBoundingClientRect().height < 38,
+      ),
+    );
+    await activity.click(".toggle-chart");
+    await activity.waitForSelector(".bars");
+    await activity.setViewport({ width: 360, height: 820 });
+    await activity.click(".trace summary");
+    assert.ok(
+      await activity.evaluate(() => document.body.scrollWidth <= innerWidth),
+    );
+    await activity.close();
+    await page.bringToFront();
+    assert.equal(await page.evaluate(() => window.scrollY), y);
+  }
+  await page.click(".browse button");
+  await page.waitForSelector(".trace");
+  const trace = await page.$(".trace:has(.trace-actions button:nth-child(3))");
+  assert.ok(trace);
+  const id = await trace.$eval(".copy code", (el) => el.textContent!);
+  await page.type(".lookup input", id);
   await page.waitForFunction(
-    () =>
-      document.querySelector<HTMLSelectElement>(".facets select")?.value ===
-      "demo",
+    () => document.querySelectorAll(".explorer .trace").length === 1,
   );
+  await page.click(".explorer .trace summary");
+  const button = ".explorer .trace-actions button";
+  await page.click(button);
+  await page.waitForFunction(
+    () => document.querySelectorAll("dialog .trace").length > 1,
+  );
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("dialog", { hidden: true });
+  assert.ok(await page.$(".explorer .trace[open]"));
+  assert.equal(
+    await page.$eval(".lookup input", (e) => (e as HTMLInputElement).value),
+    id,
+  );
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.textContent),
+    "Grant timeline",
+  );
+  await click("Clear filters");
   await page.waitForSelector(".trace");
   for (const width of [1280, 360]) {
     await page.setViewport({ width, height: 960 });
@@ -101,9 +163,6 @@ try {
       await page.screenshot({ path: "/tmp/organizer-" + width + ".png" });
     }
   }
-  await click("Present totals");
-  await page.waitForSelector(".apps", { hidden: true });
-  assert.equal(await page.$(".trace"), null);
   await click("Sign out");
   await page.waitForSelector("[name=access]");
   await page.goto(base + "/admin#key=" + key);
@@ -112,7 +171,7 @@ try {
   await click("14 days");
   await page.waitForSelector(".history");
   await page.click(".history summary");
-  assert.ok(await page.$(".history tbody td"));
+  assert.ok(await page.$(".history .bars button"));
   assert.equal(
     await page.evaluate(
       (secret) =>
@@ -127,7 +186,7 @@ try {
   await page.waitForSelector("[name=access]");
   assert.deepEqual(errors, []);
   console.log(
-    "Organizer overview, filtered requests, scoped timeline, presentation and mobile layout passed.",
+    "Organizer overview, filtered requests, scoped timeline, grant drill-down and mobile layout passed.",
   );
 } finally {
   await browser.close();
