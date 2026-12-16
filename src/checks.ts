@@ -1,5 +1,7 @@
 type EventRow = {
   grantId?: string;
+  at?: string;
+  ms?: number;
   requestId: string;
   path: string;
   method: string;
@@ -111,7 +113,12 @@ export function appFindings(
         [shape, last.note || "Search succeeded."].filter(Boolean).join(" · "),
         last,
       );
-    const paged = relevant.filter((e) => e.condition === "search.page");
+    const paged = relevant.filter(
+      (e) =>
+        e.condition === "search.page" ||
+        e.checks?.includes("Next page available") ||
+        e.checks?.includes("Followed next link"),
+    );
     if (paged.length) {
       const end = paged.at(-1)!;
       add(
@@ -124,6 +131,50 @@ export function appFindings(
         end,
       );
     }
+  }
+  const shapes = [
+    "Endpoint include requested",
+    "Identifier search",
+    "Update filter",
+  ].filter((shape) =>
+    searches.some((e) => e.status === 200 && e.checks?.includes(shape)),
+  );
+  if (shapes.length) add("Search options observed", shapes.join(" · ") + ".");
+  const levels = [
+    ["Study", /\/studies\/[^/]+$/],
+    ["Series", /\/series\/[^/]+$/],
+    ["Instance", /\/instances\/[^/]+$/],
+  ] as const;
+  const observed = levels
+    .filter(([, pattern]) =>
+      gets.some((e) => e.status === 200 && pattern.test(e.path)),
+    )
+    .map(([title]) => title);
+  if (observed.length)
+    add(
+      "Successful retrievals",
+      observed.join(" · ") +
+        ". The server accepted the study context and grant for these requests.",
+    );
+  const optional = events.filter(
+    (e) =>
+      e.path.includes("/wado/") &&
+      /\/(metadata|rendered|frames)(\/|$)/.test(e.path),
+  );
+  const declined = optional.findLast((e) =>
+    [404, 405, 406, 501].includes(e.status),
+  );
+  if (declined) {
+    const fallback = gets.find(
+      (e) => events.indexOf(e) > events.indexOf(declined) && e.status === 200,
+    );
+    add(
+      "Optional retrieval fallback",
+      fallback
+        ? "A DICOM download succeeded after an optional request was declined. Confirm the app displayed the image."
+        : "An optional request was declined. Check whether the app can continue using DICOM file retrieval.",
+      fallback || declined,
+    );
   }
   const last = gets.at(-1);
   add(
@@ -144,6 +195,7 @@ export function appFindings(
   for (const [group, condition, label] of [
     [searches, "search.503", "Search after 503"],
     [gets, "retrieval.partial", "After partial data"],
+    [gets, "retrieval.503", "Image request after 503"],
   ] as const) {
     const attempt = group.findLastIndex((e) => e.condition === condition);
     if (attempt < 0) continue;
@@ -151,6 +203,18 @@ export function appFindings(
     const later = group
       .slice(attempt + 1)
       .find((e) => e.status === 200 && e.path === first.path);
+    if (condition.endsWith(".503") && first.at && later?.at) {
+      const elapsed =
+        Date.parse(later.at) - (later.ms ?? 0) - Date.parse(first.at);
+      if (Number.isFinite(elapsed))
+        add(
+          "Retry-After",
+          elapsed >= 3000
+            ? "At least three seconds elapsed before the later success on this route."
+            : "A request on the same route succeeded before the three-second wait elapsed. The log cannot establish whether it was the same query.",
+          later,
+        );
+    }
     add(
       label,
       later

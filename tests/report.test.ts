@@ -13,6 +13,7 @@ test("the report explains FHIR payload issues without copying the payload", () =
   const study = {
     resourceType: "ImagingStudy",
     status: "available",
+    modality: [{ code: "MR" }],
     identifier: [{ system: "urn:dicom:uid", value: "urn:oid:1.22" }],
     subject: { reference: "Patient/secret-patient" },
     numberOfSeries: 1,
@@ -124,4 +125,83 @@ test("compressed snapshot round trips display fields only", async () => {
   expect(plainText(result)).toBe(plainText(report));
   expect(JSON.stringify(result)).not.toContain("rq_private");
   await expect(loadReport("#oops")).rejects.toThrow();
+});
+
+test("metadata-only and withdrawn studies need no inventory, and withdrawn links are flagged", () => {
+  const base = "https://example.org/fhir";
+  const study = {
+    resourceType: "ImagingStudy",
+    subject: { reference: "Patient/1" },
+    identifier: [{ system: "urn:dicom:uid", value: "urn:oid:1.2" }],
+    modality: [{ code: "CT" }],
+    status: "available",
+    numberOfInstances: 10,
+    series: [{ uid: "1.2.3", modality: { code: "CT" } }],
+  };
+  const endpoint = {
+    id: "images",
+    resourceType: "Endpoint",
+    status: "active",
+    connectionType: { code: "dicom-wado-rs" },
+    address: "https://archive.example/wado",
+    payloadType: [{}],
+  };
+  const check = (fields: object) =>
+    fhirChecks(
+      {
+        resourceType: "Bundle",
+        type: "searchset",
+        entry: [{ resource: { ...study, ...fields } }],
+      },
+      "application/fhir+json",
+      base + "/Patient/1",
+      1,
+      1,
+      base,
+    );
+  expect(check({}).filter((r) => r.result === "Review")).toHaveLength(0);
+  expect(check({}).find((r) => r.title === "Metadata only")?.result).toBe(
+    "Not exercised",
+  );
+  const withdrawn = { status: "entered-in-error" };
+  expect(
+    check(withdrawn).find((r) => r.title === "Entered-in-error studies")
+      ?.result,
+  ).toBe("Passed");
+  expect(
+    check({
+      ...withdrawn,
+      contained: [endpoint],
+      series: [{ endpoint: [{ reference: "#images" }] }],
+    }).find((r) => r.title === "Entered-in-error studies")?.result,
+  ).toBe("Review");
+  expect(
+    check({ modality: [] }).find((r) => r.title === "Study modality")?.result,
+  ).toBe("Review");
+  expect(
+    check({ contained: [endpoint], endpoint: [{ reference: "#images" }] }).find(
+      (r) => r.title === "Series inventory",
+    )?.result,
+  ).toBe("Review");
+});
+test("discovery validates the active grant and advertised backend configuration", () => {
+  const rows = discoveryChecks(
+    {
+      grant_types_supported: ["client_credentials"],
+      token_endpoint_auth_methods_supported: ["private_key_jwt"],
+      token_endpoint_auth_signing_alg_values_supported: ["RS384"],
+    },
+    false,
+    true,
+    "ES384",
+  );
+  for (const title of [
+    "Grant type",
+    "Backend imaging scope",
+    "Selected signing algorithm",
+  ])
+    expect(rows.find((r) => r.title === title)?.result).toBe("Review");
+  expect(
+    rows.find((r) => r.title === "Backend client authentication")?.result,
+  ).toBe("Passed");
 });

@@ -96,37 +96,116 @@ export function connectionReport(): Snapshot {
         "Incomplete results. Check pagination links and OperationOutcome entries.",
       ),
     );
-  const released = s.studies.filter(
-    (t) => t.resource.status !== "entered-in-error",
-  );
-  const unreachable = released.filter(
-    (t) =>
-      !t.endpoint(t.resource) &&
-      !(
-        t.resource.series?.length &&
-        t.resource.series.every((g) => t.endpoint(g))
+  const released = s.studies.filter((t) => t.retrievable);
+  if (
+    s.inventory.length &&
+    !s.pages.some((r) => r.title === "Entered-in-error studies")
+  )
+    rows.push(
+      row(
+        "FHIR",
+        "Entered-in-error studies",
+        "Not exercised",
+        "No studies in this search were marked entered in error. Image link withdrawal could not be checked.",
+        "SHOULD",
+        "Search results",
       ),
+    );
+  if (s.inventory.length && !s.pages.some((r) => r.title === "Metadata only"))
+    rows.push(
+      row(
+        "FHIR",
+        "Metadata-only studies",
+        "Not exercised",
+        "No studies without image links were observed.",
+        "Check",
+        "Search results",
+      ),
+    );
+  const seriesOnly = released.filter((t) => !t.endpoint(t.resource));
+  const inherited = released.flatMap(
+    (t) =>
+      t.resource.series?.filter(
+        (g) => !t.endpoint(g) && t.endpoint(t.resource),
+      ) ?? [],
   ).length;
-  if (released.length)
+  const direct = released.flatMap(
+    (t) => t.resource.series?.filter((g) => t.endpoint(g)) ?? [],
+  ).length;
+  if (released.length) {
     observed(
       row(
         "FHIR",
         "WADO-RS coverage",
-        unreachable ? "Review" : "Passed",
-        unreachable
-          ? `${unreachable} studies have series without a resolved WADO-RS endpoint. Check included and contained resources.`
-          : `Resolved study or series endpoints for ${released.length} released ${released.length === 1 ? "study" : "studies"}.`,
+        inherited + direct ? "Passed" : "Review",
+        inherited + direct
+          ? released.length +
+              " released studies. " +
+              inherited +
+              " series inherit a study link and " +
+              direct +
+              " have a direct WADO-RS link."
+          : "A study advertises retrieval without a series inventory.",
         "SHALL",
       ),
     );
-  else
-    missing(
-      "FHIR",
-      "Released inventory",
-      s.searchComplete
-        ? "No released studies. An empty result can be correct for this patient."
-        : "No released inventory to compare.",
+    observed(
+      row(
+        "FHIR",
+        "Series-level routing",
+        direct ? "Passed" : "Not exercised",
+        direct
+          ? direct +
+              " series have their own retrieval address. " +
+              seriesOnly.length +
+              " studies rely entirely on series links."
+          : "No separate series links were supplied. Series retrieval uses the study address.",
+        "Check",
+        "Search results",
+      ),
     );
+  } else if (s.searchComplete)
+    observed(
+      row(
+        "FHIR",
+        "Released inventory",
+        "Not exercised",
+        "No study in this search offers image retrieval. An empty or metadata-only result can be valid.",
+        "Check",
+        "Search results",
+      ),
+    );
+  else
+    missing("FHIR", "Released inventory", "No released inventory to compare.");
+  if (s.connected && s.inventory.length) {
+    const ok = (name: string) =>
+      s.calls.some((c) => c.operation === name && c.status === 200);
+    const shared =
+      ok("ImagingStudy search") &&
+      (ok("DICOM retrieval") ||
+        s.spot.some(
+          (f) =>
+            f.title === "Instance" &&
+            !f.review &&
+            !f.inconclusive &&
+            f.source !== "Skipped",
+        ));
+    const clinical = ok("Clinical reports");
+    observed(
+      row(
+        "Authorization",
+        "Single-token workflow",
+        shared ? "Passed" : "Not exercised",
+        shared
+          ? "One grant was accepted for " +
+              (clinical ? "clinical reports, " : "") +
+              "study search and DICOM retrieval."
+          : "A successful search and image retrieval are needed to check token reuse.",
+        "SHALL",
+        "This connection",
+      ),
+    );
+  }
   const refs = s.reports
     .flatMap((r) => (Array.isArray(r.imagingStudy) ? r.imagingStudy : []))
     .filter(
@@ -135,7 +214,7 @@ export function connectionReport(): Snapshot {
         typeof r.identifier.value === "string",
     );
   const matched = refs.filter((r) =>
-    released.some(
+    s.studies.some(
       (t) => t.uid && t.uid === r.identifier?.value?.replace(/^urn:oid:/, ""),
     ),
   ).length;
@@ -234,6 +313,59 @@ export function connectionReport(): Snapshot {
         files + " file headers",
       ),
     );
+    for (const [title, checked, bad, tag, field, level] of [
+      [
+        "Series numbers",
+        sum("seriesNumbers"),
+        sum("badSeriesNumbers"),
+        "(0020,0011)",
+        "series.number",
+        "SHALL",
+      ],
+      [
+        "Instance numbers",
+        sum("instanceNumbers"),
+        sum("badInstanceNumbers"),
+        "(0020,0013)",
+        "series.instance.number",
+        "SHALL",
+      ],
+      [
+        "Series modality",
+        sum("modalities"),
+        sum("badModalities"),
+        "(0008,0060)",
+        "series.modality",
+        "Check",
+      ],
+    ] as const) {
+      rows.push(
+        row(
+          "DICOMweb",
+          title,
+          !checked ? "Not exercised" : bad ? "Review" : "Passed",
+          !checked
+            ? "No comparable source values for " + tag + "."
+            : bad
+              ? bad +
+                " of " +
+                checked +
+                " comparisons differ. Check " +
+                field +
+                " against DICOM " +
+                tag +
+                "."
+              : field +
+                " matches DICOM " +
+                tag +
+                " in " +
+                checked +
+                " comparisons.",
+          level,
+          "FHIR and DICOM",
+        ),
+      );
+    }
     const tests: [string, number, string, string, Row["level"]][] = [
       [
         "File meta information",
@@ -275,7 +407,7 @@ export function connectionReport(): Snapshot {
           files + " file headers",
         ),
       );
-  } else
+  } else if (released.length)
     missing(
       "DICOMweb",
       "DICOM file headers",
@@ -286,9 +418,7 @@ export function connectionReport(): Snapshot {
     const f = s.spot[i];
     const area = p.variant
       ? "Transfer syntax negotiation"
-      : p.pagination ||
-          p.title === "Updated since" ||
-          p.title === "Study UID search"
+      : p.fhir || p.title === "Updated since" || p.title === "Study UID search"
         ? "FHIR"
         : "DICOMweb";
     const skip =
@@ -316,7 +446,7 @@ export function connectionReport(): Snapshot {
       (!f && !p.prior && !s.checking && s.planned > 0) ||
       (!s.connected && !released.length);
     const result =
-      f?.notExercised || (p.pagination && p.skip)
+      f?.notExercised || (s.searchComplete && skip) || (p.pagination && p.skip)
         ? "Not exercised"
         : unverified
           ? "Unverified"

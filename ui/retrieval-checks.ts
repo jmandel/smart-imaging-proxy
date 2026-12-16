@@ -11,11 +11,17 @@ import {
   type Variant,
 } from "./transfer";
 import { parseDicom } from "dicom-parser";
+import { resolveEndpoint } from "./payload-checks";
 import { multipart } from "./viewer-dicom";
 import type { Finding } from "../src/checks";
 
-type Item = { uid: string; sopClass?: { code?: string } };
-type Group = { uid: string; instance?: Item[] };
+type Item = { number?: number; uid: string; sopClass?: { code?: string } };
+type Group = {
+  number?: number;
+  modality?: { code?: string };
+  uid: string;
+  instance?: Item[];
+};
 type Outcome = Pick<Finding, "detail" | "review"> & {
   image?: boolean;
   actual?: string;
@@ -35,6 +41,12 @@ type Outcome = Pick<Finding, "detail" | "review"> & {
   problem?: "Unsupported" | "Invalid response" | "Unavailable";
   metrics?: {
     files: number;
+    seriesNumbers: number;
+    badSeriesNumbers: number;
+    instanceNumbers: number;
+    badInstanceNumbers: number;
+    modalities: number;
+    badModalities: number;
     syntaxErrors: number;
     unknown: number;
     classes: number;
@@ -70,12 +82,22 @@ export function compareInventory(
   if (!parts.length)
     return review("The multipart body contains no DICOM files.");
   const expected = new Map<string, string | undefined>();
+  const records = new Map<string, { group: Group; item: Item }>();
+  const comparisons = {
+    seriesNumbers: 0,
+    badSeriesNumbers: 0,
+    instanceNumbers: 0,
+    badInstanceNumbers: 0,
+    modalities: 0,
+    badModalities: 0,
+  };
   let incomplete = !groups.length;
   for (const group of groups) {
     if (!group.uid || !group.instance?.length) incomplete = true;
     for (const item of group.instance ?? []) {
       const key = group.uid + "/" + item.uid;
       if (!item.uid || expected.has(key)) incomplete = true;
+      records.set(key, { group, item });
       expected.set(key, item.sopClass?.code?.replace(/^urn:oid:/, ""));
     }
   }
@@ -105,6 +127,27 @@ export function compareInventory(
     )
       metaErrors++;
     const key = data.string("x0020000e") + "/" + data.string("x00080018");
+    const record = records.get(key);
+    if (record) {
+      const number = data.string("x00200011")?.trim(),
+        instanceNumber = data.string("x00200013")?.trim(),
+        modality = data.string("x00080060");
+      if (number && /^\+?\d+$/.test(number)) {
+        comparisons.seriesNumbers++;
+        if (Number(number) !== record.group.number)
+          comparisons.badSeriesNumbers++;
+      }
+      if (instanceNumber && /^\+?\d+$/.test(instanceNumber)) {
+        comparisons.instanceNumbers++;
+        if (Number(instanceNumber) !== record.item.number)
+          comparisons.badInstanceNumbers++;
+      }
+      if (modality && record.group.modality?.code) {
+        comparisons.modalities++;
+        if (modality !== record.group.modality.code)
+          comparisons.badModalities++;
+      }
+    }
     if (seen.has(key)) duplicates++;
     seen.add(key);
     if (!expected.has(key)) extra++;
@@ -137,6 +180,7 @@ export function compareInventory(
     actual,
     loss,
     metrics: {
+      ...comparisons,
       unknown,
       files: parts.length,
       syntaxErrors,
@@ -207,6 +251,10 @@ export type Target = {
 const dicom = anySyntax;
 const json = "application/fhir+json";
 type Match = {
+  subject?: { reference?: string };
+  series?: (Group & { endpoint?: { reference: string }[] })[];
+  endpoint?: { reference: string }[];
+  status?: string;
   resourceType?: string;
   identifier?: { system?: string; value?: string }[];
   meta?: { lastUpdated?: string };
@@ -220,7 +268,7 @@ function searchResult(bytes: Uint8Array) {
     .filter((r?: Match) => r?.resourceType === "ImagingStudy") as Match[];
 }
 const lookup =
-  (uid: string): Inspect =>
+  (uid: string, patient?: string, base?: string): Inspect =>
   (bytes) => {
     const results = searchResult(bytes);
     if (
@@ -232,6 +280,10 @@ const lookup =
       return review(
         "Expected the selected study on the first page. Check the patient and identifier filters.",
       );
+    if (patient && !samePatient(results[0], patient, base!))
+      return review(
+        "The study identifier matched, but the subject differs from the requested patient.",
+      );
     return { detail: "The first page returned only the selected study." };
   };
 const metadata =
@@ -242,6 +294,18 @@ const metadata =
     const data = JSON.parse(new TextDecoder().decode(bytes));
     if (!Array.isArray(data) || !data.length)
       return review("Expected a nonempty array of DICOM datasets.");
+    const classes = new Map(
+      groups.flatMap(
+        (g) =>
+          g.instance?.map(
+            (i) =>
+              [
+                g.uid + "/" + i.uid,
+                i.sopClass?.code?.replace(/^urn:oid:/, ""),
+              ] as const,
+          ) ?? [],
+      ),
+    );
     const expected = new Set(
       groups.flatMap((g) => g.instance?.map((i) => g.uid + "/" + i.uid) ?? []),
     );
@@ -259,6 +323,18 @@ const metadata =
           "Study, series and SOP instance tags should each contain one UI value in DICOM JSON.",
         );
       const [study, series, instance] = values.map((v) => v.Value[0]);
+      const sop = classes.get(series + "/" + instance);
+      if (
+        sop &&
+        (ds["00080016"]?.vr !== "UI" || ds["00080016"]?.Value?.[0] !== sop)
+      )
+        return review(
+          "Metadata SOP Class UID differs from the ImagingStudy instance coding.",
+        );
+      if (ds["7FE00010"]?.InlineBinary || ds["7FE00010"]?.Value)
+        return review(
+          "Metadata contains inline pixel data. Supply a bulk data reference instead.",
+        );
       if (study !== uid || !expected.delete(series + "/" + instance))
         return review(
           "Unexpected or duplicate metadata identifiers. Compare with the released FHIR inventory.",
@@ -408,8 +484,65 @@ export function planChecks(
       sample,
       address: search({ identifier: "urn:oid:" + uid }),
       accept: json,
-      inspect: lookup(uid),
+      inspect: lookup(
+        uid,
+        patient.includes("/") ? patient : imaging + "/Patient/" + patient,
+        imaging,
+      ),
     });
+    // Keep the authorized namespace. Relative references are only equivalent
+    // when the Patient belongs to this imaging FHIR base.
+    if (!choices.has(scope + "bare")) {
+      const base = imaging.replace(/\/+$/, "");
+      const absolute = patient.includes("/")
+        ? patient
+        : base + "/Patient/" + patient;
+      const local = absolute.startsWith(base + "/Patient/")
+        ? absolute.slice(base.length + 9)
+        : undefined;
+      const references = local
+        ? [local, "Patient/" + local, absolute]
+        : [absolute];
+      for (const ref of references) {
+        const form =
+          ref === absolute
+            ? "Absolute URL"
+            : ref === local
+              ? "Logical ID"
+              : "Relative reference";
+        const query = (filters: Record<string, string>) =>
+          base +
+          "/ImagingStudy?" +
+          new URLSearchParams({ patient: ref, ...filters });
+        if (ref === patient)
+          offer(scope + "bare", {
+            title: "Patient search without _include",
+            address: query({}),
+            sample: form,
+            accept: json,
+            inspect: patientSearch(absolute, base, paging),
+          });
+        else {
+          offer(scope + form + "list", {
+            title: form + " · patient search",
+            address: query({}),
+            sample,
+            accept: json,
+            inspect: patientSearch(absolute, base, paging),
+          });
+          offer(scope + form + "lookup", {
+            title: form + " · study UID search",
+            address: query({
+              identifier: "urn:oid:" + uid,
+              _include: "ImagingStudy:endpoint",
+            }),
+            sample,
+            accept: json,
+            inspect: lookup(uid, absolute, base),
+          });
+        }
+      }
+    }
     if (root)
       offer(
         scope + "study" + new URL(root).origin,
@@ -456,7 +589,7 @@ export function planChecks(
           address: url,
           accept: dicom,
           inspect: (b, t) =>
-            compareInventory(b, t, uid, [{ uid: group.uid, instance: [item] }]),
+            compareInventory(b, t, uid, [{ ...group, instance: [item] }]),
         });
         // Keep the optional checks on the sampled instance.
         if (choices.get(route + "instance")?.check.address !== url) continue;
@@ -613,6 +746,21 @@ async function execute(c: Check, get: FetchCheck): Promise<Evidence> {
   }
   try {
     const bytes = await read(response);
+    if (bytes && c.inspect === frame) {
+      const type = response.headers.get("content-type") || "";
+      const checked = frame(bytes, type);
+      return {
+        status,
+        requestId,
+        ...checked,
+        problem: checked.review ? "Invalid response" : undefined,
+        digest: checked.review
+          ? undefined
+          : await hashPixels(
+              multipart(bytes, type, "application/octet-stream")[0].bytes,
+            ),
+      };
+    }
     if (bytes && (c.variant === "jpeg" || c.variant === "lossy")) {
       const part = multipart(
         bytes,
@@ -755,9 +903,32 @@ export async function runRetrievalChecks(
         ? await pageThrough(check, check.paging, get)
         : await execute(check, get));
     known.set(key, raw);
-    const result = check.variant
+    let result = check.variant
       ? verdict(check.variant, address, raw, known)
       : raw;
+    if (check.inspect === frame && imageOf && raw.digest) {
+      const original = known.get(evidenceKey(imageOf, variants.native));
+      if (
+        original?.digest &&
+        original.actual === explicit &&
+        !original.review
+      ) {
+        result =
+          original.digest === raw.digest
+            ? {
+                ...raw,
+                detail:
+                  "The frame bytes match the native single-frame DICOM pixel data.",
+              }
+            : {
+                ...raw,
+                review: true,
+                problem: "Invalid response",
+                detail:
+                  "Frame bytes differ from the same instance’s uncompressed pixel data.",
+              };
+      }
+    }
     if (check.variant === "default" && result.actual === explicit) {
       const direct = known.get(evidenceKey(address, variants.native));
       const row = results.at(-1);
@@ -808,7 +979,9 @@ function lossHistory(d: ReturnType<typeof parseDicom>) {
   };
 }
 export async function digest(file: Uint8Array) {
-  const pixels = pixelBytes(file);
+  return hashPixels(pixelBytes(file));
+}
+async function hashPixels(pixels?: Uint8Array<ArrayBuffer>) {
   if (pixels && crypto.subtle)
     return Array.from(
       new Uint8Array(await crypto.subtle.digest("SHA-256", pixels)),
@@ -1076,6 +1249,24 @@ async function pageThrough(
             return review(
               "The paged study has no Study Instance UID to compare.",
             );
+          const imaging = check.address!.split("/ImagingStudy?")[0];
+          for (const source of [studies[0], ...(studies[0].series ?? [])]) {
+            for (const ref of (source as Match).endpoint ?? []) {
+              if (
+                resolveEndpoint(
+                  ref.reference,
+                  studies[0],
+                  bundle.entry,
+                  imaging,
+                )?.resourceType !== "Endpoint"
+              )
+                return review(
+                  "Page " +
+                    page +
+                    " omitted a referenced Endpoint despite _include.",
+                );
+            }
+          }
           if (seen.has(uid))
             return review(
               "Page " + page + " repeated a study from an earlier page.",
@@ -1138,4 +1329,74 @@ async function pageThrough(
     if (result.review || result.inconclusive || !address || page === 5)
       return { ...result, requests: page };
   }
+}
+
+function samePatient(r: Match, absolute: string, base: string) {
+  const ref = r.subject?.reference;
+  return (
+    (typeof ref === "string" && ref.startsWith("Patient/")
+      ? base + "/" + ref
+      : ref) === absolute
+  );
+}
+function patientSearch(
+  absolute: string,
+  base: string,
+  inventory: Set<string>,
+): Inspect {
+  return (bytes) => {
+    const matches = searchResult(bytes);
+    const bundle = JSON.parse(new TextDecoder().decode(bytes));
+    if (!matches.length)
+      return inconclusive(
+        "The original search returned studies, but this search returned none. Check the patient reference and whether data changed.",
+      );
+    const seen = new Set<string>();
+    let links = 0;
+    for (const study of matches) {
+      if (!samePatient(study, absolute, base))
+        return review(
+          "A study subject does not match the original patient reference.",
+        );
+      const uid = study.identifier
+        ?.find((id) => id.system === "urn:dicom:uid")
+        ?.value?.replace(/^urn:oid:/, "");
+      if (!uid || seen.has(uid))
+        return review("A study UID was missing or repeated.");
+      seen.add(uid);
+      if (study.status === "entered-in-error") continue;
+      if (!inventory.has(uid))
+        return inconclusive(
+          "This search returned a different set of studies. Check for updates or an incomplete original search.",
+        );
+      for (const resource of [study, ...(study.series ?? [])]) {
+        for (const { reference } of resource.endpoint ?? []) {
+          if (!reference?.startsWith("urn:uuid:")) continue;
+          links++;
+          if (
+            resolveEndpoint(reference, study, bundle.entry, base)
+              ?.resourceType !== "Endpoint"
+          )
+            return review(
+              "A response-local Endpoint is missing from the page. Include it even when _include is omitted.",
+            );
+        }
+      }
+    }
+    if (
+      !bundle.link?.some((l: any) => l.relation === "next") &&
+      seen.size !== inventory.size
+    )
+      return inconclusive(
+        "The study count changed between searches. Compare the patient reference and remaining pages.",
+      );
+    return {
+      detail:
+        matches.length +
+        " matching studies on the first page. " +
+        (links
+          ? links + " response-local references resolve without _include."
+          : "No response-local links to check."),
+    };
+  };
 }

@@ -188,6 +188,8 @@ export function ServerReport({
             ? "Shared snapshot · These results come from the sender. No checks have been rerun."
             : summary ||
               "Partial coverage. Only the steps reached in this connection can be evaluated."}
+          {data.rows.some((r) => r.result === "Not exercised") &&
+            " “Not exercised” means this connection didn’t provide an example to check. It doesn’t count as a failure."}
         </p>
       )}
       {!progress && (

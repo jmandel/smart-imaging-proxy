@@ -190,3 +190,50 @@ test("pagination follows opaque links and catches duplicates, loops and missing 
   expect((await check("9.23", "loop")).review).toBe(true);
   expect((await check("9.23")).review).toBe(true);
 });
+
+test("patient searches keep remote identity absolute and repeat local searches using equivalent spellings", () => {
+  const queries = (t: Target) =>
+    planChecks([t], new Map()).filter(
+      (c) => c.accept === "application/fhir+json" && c.address,
+    );
+  const remote = queries(target);
+  expect(
+    remote.every(
+      (c) => new URL(c.address!).searchParams.get("patient") === target.patient,
+    ),
+  ).toBe(true);
+  const local = queries({ ...target, patient: "abc" });
+  const refs = local
+    .filter((c) => new URL(c.address!).searchParams.has("identifier"))
+    .map((c) => new URL(c.address!).searchParams.get("patient"));
+  expect(new Set(refs)).toEqual(
+    new Set(["abc", "Patient/abc", target.imaging + "/Patient/abc"]),
+  );
+  const bare = remote.find(
+    (c) => c.title === "Patient search without _include",
+  )!;
+  expect(new URL(bare.address!).searchParams.has("_include")).toBe(false);
+  const study = {
+    resourceType: "ImagingStudy",
+    identifier: [{ system: "urn:dicom:uid", value: "urn:oid:" + target.uid }],
+    subject: { reference: target.patient },
+    series: [{ endpoint: [{ reference: "urn:uuid:ep" }] }],
+  };
+  const inspect = (entries: object[]) =>
+    bare.inspect!(
+      new TextEncoder().encode(
+        JSON.stringify({
+          resourceType: "Bundle",
+          type: "searchset",
+          entry: [{ resource: study }, ...entries],
+        }),
+      ),
+      "application/fhir+json",
+    );
+  expect(inspect([]).review).toBe(true);
+  expect(
+    inspect([
+      { fullUrl: "urn:uuid:ep", resource: { resourceType: "Endpoint" } },
+    ]).review,
+  ).toBeFalsy();
+});

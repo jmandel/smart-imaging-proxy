@@ -53,6 +53,7 @@ export function discoveryChecks(
   config: any,
   backend: boolean,
   signed: boolean,
+  algorithm?: string,
 ) {
   const peers = list(config?.associated_endpoints);
   const services = [config, ...peers].filter((s) =>
@@ -74,8 +75,83 @@ export function discoveryChecks(
     (backend || secure(config?.authorization_endpoint));
   const method = signed ? "private_key_jwt" : "none";
   const methods = list(config?.token_endpoint_auth_methods_supported);
+  const grants = list(config?.grant_types_supported);
+  const grant = backend ? "client_credentials" : "authorization_code";
+  const algorithms = list(
+    config?.token_endpoint_auth_signing_alg_values_supported,
+  );
+  const signedSupported = algorithms.some(
+    (a) => a === "ES384" || a === "RS384",
+  );
   const pkce = list(config?.code_challenge_methods_supported).includes("S256");
   return [
+    ...(signed && algorithm
+      ? [
+          row(
+            "Discovery",
+            "Selected signing algorithm",
+            algorithms.includes(algorithm)
+              ? "Passed"
+              : algorithms.length
+                ? "Review"
+                : "Unverified",
+            algorithms.includes(algorithm)
+              ? "The selected algorithm is advertised for token endpoint authentication."
+              : "The selected algorithm is absent from the advertised signing algorithms.",
+          ),
+        ]
+      : []),
+    row(
+      "Discovery",
+      "Grant type",
+      grants.includes(grant) ? "Passed" : "Review",
+      grants.includes(grant)
+        ? grant + " appears in grant_types_supported."
+        : "The selected flow requires " +
+            grant +
+            " in grant_types_supported for in-band discovery.",
+      "SHALL",
+    ),
+    ...(backend || grants.includes("client_credentials")
+      ? [
+          row(
+            "Discovery",
+            "Backend client authentication",
+            methods.includes("private_key_jwt") && signedSupported
+              ? "Passed"
+              : "Review",
+            methods.includes("private_key_jwt") && signedSupported
+              ? "The token endpoint advertises private_key_jwt and ES384 or RS384."
+              : "Check token_endpoint_auth_methods_supported and token_endpoint_auth_signing_alg_values_supported for asymmetric SMART authentication.",
+            "SHALL",
+          ),
+          row(
+            "Discovery",
+            "Backend imaging scope",
+            list(config?.scopes_supported).includes("system/ImagingStudy.rs")
+              ? "Passed"
+              : "Review",
+            list(config?.scopes_supported).includes("system/ImagingStudy.rs")
+              ? "system/ImagingStudy.rs is listed in scopes_supported."
+              : "Consider advertising system/ImagingStudy.rs in scopes_supported.",
+            "SHOULD",
+          ),
+        ]
+      : []),
+    ...(!backend
+      ? [
+          row(
+            "Discovery",
+            "Authorization code response",
+            list(config?.response_types_supported).includes("code")
+              ? "Passed"
+              : "Review",
+            list(config?.response_types_supported).includes("code")
+              ? "The authorization endpoint advertises the code response type."
+              : "Check response_types_supported for code.",
+          ),
+        ]
+      : []),
     row(
       "Discovery",
       "Imaging capability",
@@ -139,10 +215,22 @@ export function grantChecks(grant: any, response: Response) {
     !!grant.access_token.trim() &&
     /^Bearer$/i.test(grant?.token_type);
   const expires = grant?.expires_in;
+  const noStore = response.headers
+    .get("cache-control")
+    ?.split(",")
+    .some((v) => v.trim().toLowerCase() === "no-store");
   const json = /^application\/json\b/i.test(
     response.headers.get("content-type") || "",
   );
   return [
+    row(
+      "Authorization",
+      "Token response caching",
+      noStore ? "Passed" : "Review",
+      noStore
+        ? "Cache-Control includes no-store."
+        : "Check the token response for Cache-Control: no-store.",
+    ),
     row(
       "Authorization",
       "Token response",
@@ -182,6 +270,26 @@ const statuses = new Set([
   "entered-in-error",
   "unknown",
 ]);
+// Resolve only within this Bundle and the referencing study. A matching ID
+// on another server must not substitute for the referenced Endpoint.
+export function resolveEndpoint(
+  id: unknown,
+  study: any,
+  entries: any[],
+  imaging: string,
+) {
+  if (typeof id !== "string" || !id) return;
+  if (id.startsWith("#"))
+    return list(study.contained).find((e) => e?.id === id.slice(1));
+  const base = imaging.replace(/\/+$/, "") + "/";
+  const absolute = URL.canParse(id, base) ? new URL(id, base).href : undefined;
+  return entries.find(
+    (e) =>
+      e?.fullUrl === id ||
+      (absolute && e?.fullUrl === absolute) ||
+      (!e?.fullUrl && e?.resource?.id && id === "Endpoint/" + e.resource.id),
+  )?.resource;
+}
 export function fhirChecks(
   bundle: any,
   type: string,
@@ -194,7 +302,22 @@ export function fhirChecks(
   const matches = entries
     .map((e) => e?.resource)
     .filter((r) => r?.resourceType === "ImagingStudy");
-  const released = matches.filter((s) => s.status !== "entered-in-error");
+  const references = (s: any) =>
+    [s, ...list(s.series)].flatMap((r) => list(r?.endpoint));
+  const wado = (s: any, source: any) =>
+    list(source?.endpoint).some(
+      (ref) =>
+        resolveEndpoint(ref?.reference, s, entries, imaging)?.connectionType
+          ?.code === "dicom-wado-rs",
+    );
+  const active = matches.filter((s) => s.status !== "entered-in-error");
+  const released = active.filter(
+    (s) => wado(s, s) || list(s.series).some((g) => wado(s, g)),
+  );
+  const errors = matches.filter((s) => s.status === "entered-in-error");
+  const metadataOnly = active.filter(
+    (s) => !released.includes(s) && !references(s).length,
+  );
   const source = "Search " + server + " · page " + page;
   const rows: Row[] = [];
   function test(
@@ -300,6 +423,12 @@ export function fhirChecks(
         "Expected one distinct urn:dicom:uid identifier with a valid urn:oid: value.",
       );
     else studyUids.add(ids[0].value);
+    const modalities = list(s.modality);
+    if (
+      !modalities.length ||
+      modalities.some((m) => typeof m?.code !== "string" || !m.code.trim())
+    )
+      mark("modality", i, "Expected a study modality coding with a code.");
     if (s.status === "entered-in-error") continue;
     const groups = list(s.series);
     const seriesIds = new Set(),
@@ -315,10 +444,12 @@ export function fhirChecks(
           "Declared series or instance count differs from the listed inventory. Check the release policy and FHIR mapping.",
         );
     };
-    count(s.numberOfSeries, groups.length);
-    if (s.status === "available" && !groups.length)
+    const root = wado(s, s);
+    if (root) count(s.numberOfSeries, groups.length);
+    if (root && !groups.length)
       mark("series", i, "An available study has no released series.");
     for (const [j, g] of groups.entries()) {
+      if (!root && !wado(s, g)) continue;
       nSeries++;
       const items = list(g?.instance);
       if (
@@ -351,19 +482,11 @@ export function fhirChecks(
       }
     }
     nItems += total;
-    count(s.numberOfInstances, total);
+    if (root || (groups.length && groups.every((g) => wado(s, g))))
+      count(s.numberOfInstances, total);
     for (const ref of [s, ...groups].flatMap((r) => list(r?.endpoint))) {
       const id = ref?.reference;
-      const target =
-        typeof id === "string" &&
-        (id.startsWith("#")
-          ? list(s.contained).find((e) => e?.id === id.slice(1))
-          : entries.find(
-              (e) =>
-                e?.fullUrl === id ||
-                id === "Endpoint/" + e?.resource?.id ||
-                e?.fullUrl?.endsWith?.("/" + id),
-            )?.resource);
+      const target = resolveEndpoint(id, s, entries, imaging);
       if (target?.resourceType !== "Endpoint")
         mark(
           "links",
@@ -405,6 +528,54 @@ export function fhirChecks(
     !!matches.length,
   );
   test(
+    "Study modality",
+    problems.get("modality"),
+    "Each study has at least one modality coding.",
+    "SHALL",
+    !!matches.length,
+  );
+  if (errors.length) {
+    test(
+      "Entered-in-error studies",
+      errors.some((s) => wado(s, s) || list(s.series).some((g) => wado(s, g)))
+        ? "An entered-in-error study still advertises WADO-RS retrieval. Remove its image links."
+        : errors.some((s) =>
+              references(s).some(
+                (ref) => !resolveEndpoint(ref?.reference, s, entries, imaging),
+              ),
+            )
+          ? "An unresolved endpoint prevents checking withdrawal of image links."
+          : undefined,
+      "No WADO-RS links on " + errors.length + " entered-in-error studies.",
+      "SHOULD",
+    );
+  }
+  if (metadataOnly.length)
+    rows.push(
+      row(
+        "FHIR",
+        "Metadata only",
+        "Not exercised",
+        metadataOnly.length +
+          " studies have no retrieval links. Their inventory cannot be checked against DICOM files.",
+        "Check",
+        source,
+      ),
+    );
+  const outcomes = entries.filter(
+    (e) => e?.resource?.resourceType === "OperationOutcome",
+  );
+  if (outcomes.length)
+    test(
+      "Search outcomes",
+      outcomes.some(
+        (e) => e.search?.mode !== "outcome" || !list(e.resource.issue).length,
+      )
+        ? "Expected mode outcome and an issue list for each OperationOutcome."
+        : undefined,
+      "Outcome entries are separate from study matches.",
+    );
+  test(
     "Series inventory",
     problems.get("series"),
     `${nSeries} series with distinct UIDs, modality codes and listed instances.`,
@@ -430,7 +601,7 @@ export function fhirChecks(
     problems.get("links"),
     "Referenced endpoints resolve and WADO-RS declarations have active status, a usable address and payload type.",
     "Check",
-    released.some(
+    active.some(
       (s) =>
         s.endpoint?.length || list(s.series).some((g) => g?.endpoint?.length),
     ),

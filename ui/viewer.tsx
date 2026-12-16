@@ -973,7 +973,7 @@ function Controls() {
         </p>
       )}
       <ClinicalReport />
-      <details className="retrieval">
+      <details className="retrieval" hidden={!selected?.retrievable}>
         <summary>Retrieve a series, instance or different encoding</summary>
         <div className="inputs">
           <label>
@@ -986,7 +986,14 @@ function Controls() {
             >
               <option value="">Whole study</option>
               {options.map((s, i) => (
-                <option key={i} value={i}>
+                <option
+                  key={i}
+                  value={i}
+                  disabled={
+                    !selected?.endpoint(selected.resource) &&
+                    !selected?.endpoint(s)
+                  }
+                >
                   {s.description || "Series " + (i + 1)}
                 </option>
               ))}
@@ -1180,10 +1187,7 @@ function SandboxChecks() {
 function SandboxReport({ open }: { open: boolean }) {
   const { spot, planned, checking, busy, studies, connected, calls } =
     useViewer();
-  const ready =
-    connected &&
-    studies.some((t) => t.resource.status !== "entered-in-error") &&
-    !planned;
+  const ready = connected && studies.length > 0 && !planned;
   useEffect(() => {
     if (open && ready && !busy) void runChecks();
   }, [open, ready, busy]);

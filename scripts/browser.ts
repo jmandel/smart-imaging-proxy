@@ -125,6 +125,15 @@ async function checkReport(page: Page, total: number) {
     report,
   );
   for (const title of [
+    "Grant type",
+    "Backend imaging scope",
+    "Series numbers",
+    "Instance numbers",
+    "Series modality",
+    "Study modality",
+    "Patient search without _include",
+    "Single-token workflow",
+    "Entered-in-error studies",
     "Series",
     "Instance",
     "Frame 1",
@@ -152,6 +161,8 @@ async function checkReport(page: Page, total: number) {
       title,
     );
   assert.ok(report.includes("Decoded pixels match"), report);
+  assert.ok(report.includes("The frame bytes match"), report);
+  assert.ok(report.includes("response-local references resolve"), report);
   if (total === 4) assert.ok(report.includes("distinct studies"), report);
   assert.ok(report.includes(total + " released stud"));
   assert.equal(

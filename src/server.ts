@@ -642,6 +642,10 @@ export function start(
               ? "Absolute patient URL"
               : "Local patient reference",
         );
+        if (u.searchParams.getAll("_include").includes("ImagingStudy:endpoint"))
+          checks.push("Endpoint include requested");
+        if (u.searchParams.has("identifier")) checks.push("Identifier search");
+        if (u.searchParams.has("_lastUpdated")) checks.push("Update filter");
         if (response.ok && u.searchParams.has("_cursor"))
           checks.push("Followed next link");
       }

@@ -95,3 +95,13 @@ The report samples one addressable instance per retrieval route. Each distinct A
 ## Pagination
 
 With at least two distinct study UIDs on a server, the report requests _count=1 and follows the supplied next links, sampling up to five pages. Only matching studies count toward the limit. The report checks for loops, repeated studies, missing matches and changes to the original inventory. When the search only supplies one study, the report marks pagination “Not exercised”. When a server declines an optional codec, the report uses the same label for the compression checks that could not run.
+
+## Reading coverage
+
+“Not exercised” means the current search or grant did not supply an example. No extra patient records are needed. An entered-in-error study, for example, should have no WADO-RS links. The client checks this only when it sees that status. It keeps withdrawn studies in the search results and skips their downloads. A study marked available may also be metadata-only.
+
+The client checks discovery for the selected grant and examines advertised Backend Services capabilities. It compares searches with and without _include, checks response-local Endpoint references and tries equivalent logical ID, relative and absolute patient searches when the patient belongs to the imaging FHIR base. For an external clinical patient namespace it keeps the absolute URL. It checks study and series routing and compares available series numbers, instance numbers, modalities and SOP identifiers with retrieved files. When a single-frame native response is available, it compares its pixels with the frame response.
+
+The report samples routes using the current grant. A successful retrieval demonstrates access for this connection. It cannot establish the contents of other grants, the server’s internal authorization decisions, revocation behavior, or whether every source record was released. Review the server’s documentation for what advances meta.lastUpdated.
+
+App reports use observed requests. They identify search options, ordinary continuations, successful retrieval levels, later requests after an optional operation was declined, and timing after a simulated 503. Redacted routes cannot establish identical query parameters or whether the app displayed the result.

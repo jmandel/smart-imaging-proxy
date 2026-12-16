@@ -244,6 +244,30 @@ test("sample verification detects mismatched DICOM identifiers", async () => {
   const parts = multipart(bytes, type);
   const expected = [{ uid: series.uid, instance: [instance] }];
   expect(compareInventory(bytes, type, uid, expected).review).toBe(false);
+  expect(
+    compareInventory(bytes, type, uid, [{ ...series, instance: [instance] }])
+      .metrics,
+  ).toMatchObject({
+    seriesNumbers: 1,
+    badSeriesNumbers: 0,
+    instanceNumbers: 1,
+    badInstanceNumbers: 0,
+    badModalities: 0,
+  });
+  expect(
+    compareInventory(bytes, type, uid, [
+      {
+        ...series,
+        number: 999,
+        modality: { code: "wrong" },
+        instance: [{ ...instance, number: 999 }],
+      },
+    ]).metrics,
+  ).toMatchObject({
+    badSeriesNumbers: 1,
+    badInstanceNumbers: 1,
+    badModalities: 1,
+  });
   expect(compareInventory(bytes, type, "wrong", expected).detail).toContain(
     "Study Instance",
   );
@@ -333,4 +357,26 @@ test("ordinary _count pages keep Endpoint includes, totals, filters and access",
   });
   for (const suffix of ["-1", "abc", "1&_count=1"])
     expect((await a.get(search + "&_count=" + suffix)).status).toBe(400);
+});
+
+test("app report uses observed successful retrieval levels and ordinary continuations", () => {
+  const events = [
+    {
+      path: "/fhir/ImagingStudy",
+      checks: ["Endpoint include requested", "Next page available"],
+    },
+    { path: "/fhir/ImagingStudy", checks: ["Followed next link"] },
+    { path: "/wado/{id}/studies/{id}/series/{id}/metadata", status: 406 },
+    { path: "/wado/{id}/studies/{id}/series/{id}/instances/{id}" },
+  ].map((e, i) => ({ status: 200, requestId: String(i), method: "GET", ...e }));
+  const rows = appFindings(events, "demo", "normal");
+  expect(rows.find((r) => r.title === "Pagination")?.detail).toContain(
+    "last page",
+  );
+  expect(
+    rows.find((r) => r.title === "Successful retrievals")?.detail,
+  ).toStartWith("Instance.");
+  expect(
+    rows.find((r) => r.title === "Optional retrieval fallback")?.detail,
+  ).toContain("succeeded");
 });

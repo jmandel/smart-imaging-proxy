@@ -1,4 +1,5 @@
 import {
+  resolveEndpoint,
   discoveryChecks,
   grantChecks,
   fhirChecks,
@@ -547,7 +548,7 @@ async function discover() {
   const config = await (
     await request(iss + "/.well-known/smart-configuration")
   ).json();
-  credentials.discoveryRows = discoveryChecks(config, backend, signed);
+  credentials.discoveryRows = discoveryChecks(config, backend, signed, alg);
   set({ discoveryRows: credentials.discoveryRows });
   for (const field of backend
     ? ["token_endpoint"]
@@ -774,6 +775,31 @@ async function exchange(params: Record<string, string>) {
     grant,
     credentials.backend ? credentials : undefined,
   );
+  const expected = credentials.backend ? "system" : "patient";
+  const read = searches.every((s) =>
+    s.scope
+      ?.split(/\s+/)
+      .some(
+        (v) =>
+          v.startsWith(expected + "/") &&
+          /\/(ImagingStudy|\*)\.(read|c?ru?d?s?)$/.test(v),
+      ),
+  );
+  set((s) => ({
+    grantRows: [
+      ...s.grantRows,
+      {
+        area: "Authorization",
+        title: "Granted imaging access",
+        result: read ? "Passed" : "Unverified",
+        detail: read
+          ? "The returned scopes cover imaging search and read access for this flow."
+          : "The response did not confirm both search and retrieval permissions. Check the granted scopes and endpoint bindings.",
+        source: "Token exchange",
+        level: "Check",
+      },
+    ],
+  }));
   progress(
     1,
     searches
@@ -849,14 +875,12 @@ function imagingStudy(
     for (const ref of source?.endpoint ?? []) {
       const target = ref.reference;
       if (!target) continue;
-      const linked = target.startsWith("#")
-        ? resource.contained?.find((e) => e.id === target.slice(1))
-        : bundle.entry.find(
-            (e) =>
-              e.fullUrl === target ||
-              e.fullUrl === new URL(target, imaging + "/").href ||
-              target === "Endpoint/" + e.resource?.id,
-          )?.resource;
+      const linked = resolveEndpoint(
+        target,
+        resource,
+        bundle.entry,
+        imaging,
+      ) as Endpoint | undefined;
       if (
         linked?.resourceType === "Endpoint" &&
         linked.connectionType?.code === "dicom-wado-rs" &&
@@ -865,7 +889,10 @@ function imagingStudy(
         return linked.address;
     }
   }
-  return { imaging, patient, resource, uid, endpoint };
+  const retrievable =
+    resource.status !== "entered-in-error" &&
+    !!(endpoint(resource) || resource.series?.some((g) => endpoint(g)));
+  return { imaging, patient, resource, uid, endpoint, retrievable };
 }
 export async function search() {
   evidence.clear();
@@ -991,7 +1018,8 @@ export async function search() {
     set({ message, status: message });
     return;
   }
-  set({ studies });
+  const first = studies.findIndex((s) => s.retrievable);
+  set({ studies, study: String(Math.max(0, first)) });
   await retrieve();
 }
 export function select(series: string, instance: string) {
@@ -1023,9 +1051,17 @@ function studyPath(
 
 const evidence = new Map<string, Evidence>();
 function targets() {
-  return get()
-    .studies.filter((s) => s.resource.status !== "entered-in-error")
-    .map(({ imaging, patient, uid, resource, endpoint }) => {
+  return get().studies.map(
+    ({ imaging, patient, uid, resource, endpoint, retrievable }) => {
+      // Withdrawn studies remain search matches, never retrieval targets.
+      if (!retrievable)
+        return {
+          imaging,
+          patient,
+          uid,
+          lastUpdated: resource.meta?.lastUpdated,
+          groups: [],
+        };
       function address(base?: string) {
         if (!base || !uid) return;
         try {
@@ -1046,13 +1082,15 @@ function targets() {
           address: address(endpoint(group) || root),
         })),
       };
-    });
+    },
+  );
 }
 export function plannedChecks() {
   return planChecks(targets(), evidence).map((c) => ({
     title: c.title,
     recommended: c.recommended,
     skip: c.skip,
+    fhir: c.accept === "application/fhir+json",
     pagination: !!c.paging,
     variant: c.variant,
     prior: c.address
@@ -1125,7 +1163,7 @@ async function rememberRetrieval(
     series !== ""
       ? groups[+series]
       : !endpoint(resource)
-        ? groups[index]
+        ? groups.filter((g) => endpoint(g))[index]
         : undefined;
   const expected = group
     ? [
@@ -1197,10 +1235,21 @@ function paths() {
   if (root) return [studyPath(root, uid)];
   if (!resource.series?.length)
     fail("The study has neither a retrieval endpoint nor any series.");
-  return resource.series.map((s) => studyPath(endpoint(s), uid, s));
+  return resource.series
+    .filter((s) => endpoint(s))
+    .map((s) => studyPath(endpoint(s), uid, s));
 }
 export async function retrieve() {
   clearImages();
+  const selected = get().studies[Number(get().study)];
+  if (selected && !selected.retrievable) {
+    const message =
+      selected.resource.status === "entered-in-error"
+        ? "This study is marked entered in error."
+        : "Study metadata is available without an image retrieval link.";
+    set({ message, status: message });
+    return;
+  }
   progress(3, "Resolving image addresses…", true);
   const urls = paths();
   progress(
