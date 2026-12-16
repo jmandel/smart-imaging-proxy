@@ -1,0 +1,83 @@
+# Deliberately omits Ingress. The existing public route stays untouched during staging.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: imaging-reference-settings
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: do-block-storage
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: imaging-reference
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: imaging-reference}
+  template:
+    metadata:
+      labels: {app: imaging-reference}
+    spec:
+      nodeSelector: {doks.digitalocean.com/node-pool: pool-4gb}
+      automountServiceAccountToken: false
+      securityContext:
+        fsGroup: 1000
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: app
+          image: smart-imaging-reference:local
+          env:
+            - name: PUBLIC_ORIGIN
+              value: https://imaging.argo.run
+          securityContext:
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 100m, memory: 192Mi}
+            limits: {memory: 1Gi}
+          volumeMounts:
+            - {name: settings, mountPath: /data}
+            - {name: scratch, mountPath: /tmp}
+        - name: nginx
+          image: nginxinc/nginx-unprivileged:1.28-alpine
+          securityContext:
+            runAsUser: 101
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          ports:
+            - {name: http, containerPort: 8000}
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+          readinessProbe:
+            httpGet: {path: /s/demo/info, port: http}
+            periodSeconds: 5
+          volumeMounts:
+            - {name: config, mountPath: /etc/nginx/conf.d, readOnly: true}
+            - {name: proxy-scratch, mountPath: /tmp}
+      volumes:
+        - name: settings
+          persistentVolumeClaim: {claimName: imaging-reference-settings}
+        - name: config
+          configMap: {name: imaging-reference-proxy}
+        - name: scratch
+          emptyDir: {}
+        - name: proxy-scratch
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: imaging-reference
+spec:
+  selector: {app: imaging-reference}
+  ports:
+    - {name: http, port: 80, targetPort: http}

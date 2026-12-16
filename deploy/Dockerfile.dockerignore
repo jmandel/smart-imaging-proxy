@@ -1,0 +1,10 @@
+**
+!bun.lock
+!package.json
+!src/
+!ui/
+!public/
+!data/
+!counterparty/
+counterparty/*
+!counterparty/*-results.json

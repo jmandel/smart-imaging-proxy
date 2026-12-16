@@ -1,0 +1,176 @@
+[
+  {
+    "id": "syn-sam-chest-xr-2021",
+    "site": "Riverside Hospital",
+    "synthetic": true,
+    "patient": {
+      "id": "sam-example",
+      "mrn": "SEXAMPLE01",
+      "dicomName": "Example^Sam",
+      "birthDate": "1985-01-01",
+      "sex": "O"
+    },
+    "accession": "SYNSAM2021",
+    "studyDate": "2021-03-14",
+    "studyTime": "09:20:00",
+    "description": "SYNTHETIC: Chest X-ray, 2 views",
+    "series": [
+      {
+        "number": 1,
+        "modality": "CR",
+        "sopClass": "1.2.840.10008.5.1.4.1.1.1",
+        "description": "SYNTHETIC: Chest PA",
+        "bodyPart": "CHEST",
+        "instances": 1
+      },
+      {
+        "number": 2,
+        "modality": "CR",
+        "sopClass": "1.2.840.10008.5.1.4.1.1.1",
+        "description": "SYNTHETIC: Chest lateral",
+        "bodyPart": "CHEST",
+        "instances": 1
+      }
+    ]
+  },
+  {
+    "id": "syn-sam-ct-chest-2024",
+    "site": "Lakeside Imaging",
+    "synthetic": true,
+    "patient": {
+      "id": "sam-example",
+      "mrn": "SEXAMPLE01",
+      "dicomName": "Example^Sam",
+      "birthDate": "1985-01-01",
+      "sex": "O"
+    },
+    "accession": "SYNSAM2024",
+    "studyDate": "2024-09-02",
+    "studyTime": "14:05:00",
+    "description": "SYNTHETIC: Chest CT without contrast",
+    "series": [
+      {
+        "number": 1,
+        "modality": "CT",
+        "sopClass": "1.2.840.10008.5.1.4.1.1.2",
+        "description": "SYNTHETIC: Axial lung",
+        "bodyPart": "CHEST",
+        "instances": 31
+      },
+      {
+        "number": 2,
+        "modality": "CT",
+        "sopClass": "1.2.840.10008.5.1.4.1.1.2",
+        "description": "SYNTHETIC: Coronal chest",
+        "bodyPart": "CHEST",
+        "instances": 11
+      }
+    ],
+    "report": {
+      "reason": "Persistent cough.",
+      "findings": "A solid 16 mm nodule lies in the posterior right upper lung. It is visible on axial image 21 and coronal image 9. The central airways are patent. No pleural fluid.",
+      "impression": "Solitary right lung nodule."
+    }
+  },
+  {
+    "id": "syn-sam-mr-brain-2025-v2",
+    "site": "Lakeside Imaging",
+    "synthetic": true,
+    "patient": {
+      "id": "sam-example",
+      "mrn": "SEXAMPLE01",
+      "dicomName": "Example^Sam",
+      "birthDate": "1985-01-01",
+      "sex": "O"
+    },
+    "accession": "SYNMR2025",
+    "studyDate": "2025-02-12",
+    "studyTime": "14:05:00",
+    "description": "SYNTHETIC: MRI brain without contrast",
+    "series": [
+      {
+        "number": 1,
+        "modality": "MR",
+        "sopClass": "1.2.840.10008.5.1.4.1.1.4",
+        "description": "SYNTHETIC: Axial T1",
+        "bodyPart": "HEAD",
+        "instances": 21
+      },
+      {
+        "number": 2,
+        "modality": "MR",
+        "sopClass": "1.2.840.10008.5.1.4.1.1.4",
+        "description": "SYNTHETIC: Axial T2",
+        "bodyPart": "HEAD",
+        "instances": 21
+      }
+    ],
+    "report": {
+      "reason": "Recurrent headache.",
+      "findings": "The ventricles are symmetric. The midline structures are centered. No focal mass or extra-axial collection is modeled on the paired T1 and T2 images.",
+      "impression": "No mass effect or hydrocephalus."
+    }
+  },
+  {
+    "id": "syn-sam-chest-pa-2025",
+    "site": "Riverside Hospital",
+    "synthetic": true,
+    "patient": {
+      "id": "sam-example",
+      "mrn": "SEXAMPLE01",
+      "dicomName": "Example^Sam",
+      "birthDate": "1985-01-01",
+      "sex": "O"
+    },
+    "accession": "SYNSAM2025",
+    "studyDate": "2025-05-06",
+    "studyTime": "09:20:00",
+    "description": "SYNTHETIC: Chest X-ray, PA",
+    "series": [
+      {
+        "number": 1,
+        "modality": "CR",
+        "sopClass": "1.2.840.10008.5.1.4.1.1.1",
+        "description": "SYNTHETIC: Chest PA",
+        "bodyPart": "CHEST",
+        "instances": 1
+      }
+    ],
+    "report": {
+      "reason": "Shortness of breath.",
+      "findings": "A dependent opacity with a curved upper margin obscures the right costophrenic angle. The left costophrenic angle is clear.",
+      "impression": "Right pleural effusion."
+    }
+  },
+  {
+    "id": "syn-sam-chest-pa-followup-2025",
+    "site": "Riverside Hospital",
+    "synthetic": true,
+    "patient": {
+      "id": "sam-example",
+      "mrn": "SEXAMPLE01",
+      "dicomName": "Example^Sam",
+      "birthDate": "1985-01-01",
+      "sex": "O"
+    },
+    "accession": "SYNXR202506",
+    "studyDate": "2025-06-10",
+    "studyTime": "09:20:00",
+    "description": "SYNTHETIC: Follow-up chest X-ray, PA",
+    "series": [
+      {
+        "number": 1,
+        "modality": "CR",
+        "sopClass": "1.2.840.10008.5.1.4.1.1.1",
+        "description": "SYNTHETIC: Chest PA",
+        "bodyPart": "CHEST",
+        "instances": 1
+      }
+    ],
+    "report": {
+      "reason": "Follow-up of right pleural effusion.",
+      "findings": "Compared with the May 6 chest radiograph (SYNSAM2025), the right lung base is clear. Both costophrenic angles are sharp.",
+      "impression": "Interval resolution of the right pleural effusion."
+    }
+  }
+]

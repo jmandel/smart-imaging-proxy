@@ -1,0 +1,500 @@
+import { consume } from "./diagnostics";
+import { studyContext, validContext } from "./context";
+import { inventory, objectsFromArchive } from "./archive";
+import studies from "../data/studies.json";
+import {
+  syntheticInstance,
+  syntheticUid,
+  type SyntheticStudy,
+  EVRLE,
+} from "./fixtures";
+import type { Config, Grant } from "./types";
+
+// Build the DICOM files and FHIR inventory from the same immutable source.
+const chest = studies.find(
+  (s) => s.id === "syn-sam-chest-xr-2021",
+) as SyntheticStudy;
+export const deniedUid = syntheticUid(chest.id);
+function fixture(study: SyntheticStudy) {
+  const bytes = new Map<string, Uint8Array<ArrayBuffer>>();
+  const series = study.series.map((s) => ({
+    uid: syntheticUid(study.id, s.number),
+    description: s.description,
+    number: s.number,
+    modality: {
+      system: "http://dicom.nema.org/resources/ontology/DCM",
+      code: s.modality,
+    },
+    numberOfInstances: s.instances,
+    instance: Array.from({ length: s.instances }, (_, i) => {
+      const number = i + 1;
+      const id = syntheticUid(study.id, s.number, number);
+      bytes.set(id, syntheticInstance(study, s, number).slice());
+      return {
+        uid: id,
+        number,
+        sopClass: {
+          system: "urn:ietf:rfc:3986",
+          code: "urn:oid:" + s.sopClass,
+        },
+      };
+    }),
+  }));
+
+  return {
+    ...study,
+    series,
+    bytes,
+    uid: syntheticUid(study.id),
+    started: study.studyDate + "T" + study.studyTime + "-05:00",
+  };
+}
+const [ct, mr, radiograph, followUp] = studies
+  .slice(1)
+  .map((s) => fixture(s as SyntheticStudy));
+function catalog(alternate = false, topology?: Config["topology"]) {
+  if (alternate) return [radiograph, followUp];
+  if (!topology) return [ct];
+  return topology === "mixed" ? [ct, mr] : [ct, mr, radiograph, followUp];
+}
+export function summary(alternate = false, topology?: Config["topology"]) {
+  return catalog(alternate, topology).map(
+    ({ uid, description, series, bytes }) => ({
+      uid,
+      description,
+      series: series.length,
+      instances: bytes.size,
+    }),
+  );
+}
+
+function fhir(body: unknown, status = 200) {
+  const headers = new Headers({
+    "Content-Type": "application/fhir+json",
+    "Cache-Control": "no-store",
+  });
+  if (status === 401) headers.set("WWW-Authenticate", "Bearer");
+  return Response.json(body, { status, headers });
+}
+function error(status: number, code: string, diagnostics: string) {
+  return fhir(
+    {
+      resourceType: "OperationOutcome",
+      issue: [{ severity: "error", code, diagnostics }],
+    },
+    status,
+  );
+}
+function forbidden(c: Config, reason: string) {
+  c.explain?.(reason);
+  return error(403, "forbidden", "Outside the permitted imaging access.");
+}
+
+type Stage = "search" | "retrieval";
+function marked(response: Response, stage: Stage, effect?: string) {
+  if (effect) response.headers.set("X-Test-Condition", stage + "." + effect);
+  return response;
+}
+async function simulate(c: Config, stage: Stage, effect?: string) {
+  if (effect === "delay") await Bun.sleep(2000);
+  if (effect === "503") {
+    const response = error(
+      503,
+      "transient",
+      "Service temporarily unavailable.",
+    );
+    response.headers.set("Retry-After", "3");
+    return marked(response, stage, effect);
+  }
+  if (effect === "406")
+    return marked(
+      error(406, "not-supported", "Requested representation unavailable."),
+      stage,
+      effect,
+    );
+  if (effect === "expired")
+    return marked(
+      forbidden(c, "Simulated expired study context."),
+      stage,
+      effect,
+    );
+}
+
+function patientBase(c: Config) {
+  return (c.patientBase || c.imagingBase).replace(/\/$/, "");
+}
+function anchored(c: Config) {
+  return patientBase(c) !== c.imagingBase.replace(/\/$/, "");
+}
+function patientReference(c: Config, id: string) {
+  return patientBase(c) + "/Patient/" + id;
+}
+
+// Reuse the clinical server's public authorization metadata. The two resource
+// endpoints describe each other, with a single authoritative Patient namespace.
+export function imagingDiscovery(c: Config, clinicalMetadata: any): Response {
+  const anchor = patientBase(c);
+  const peer = clinicalMetadata.associated_endpoints?.find(
+    (entry: any) => entry.url === c.imagingBase,
+  );
+  if (
+    peer &&
+    ((peer.patient_reference_base ?? peer.url).replace(/\/$/, "") !== anchor ||
+      !peer.capabilities?.includes("smart-imaging-access"))
+  )
+    return error(
+      502,
+      "conflict",
+      "Clinical discovery advertises a different imaging capability or patient namespace.",
+    );
+  const clinical = anchored(c)
+    ? anchor
+    : (clinicalMetadata.patient_reference_base ?? c.base + "/fhir");
+  if (clinical === c.imagingBase) return Response.json(clinicalMetadata);
+  return Response.json({
+    ...clinicalMetadata,
+    capabilities: peer?.capabilities ?? ["smart-imaging-access"],
+    patient_reference_base: anchor,
+    associated_endpoints: [
+      ...(clinicalMetadata.associated_endpoints ?? []).filter(
+        (entry: any) => entry.url !== c.imagingBase && entry.url !== clinical,
+      ),
+      {
+        url: clinical,
+        capabilities: clinicalMetadata.capabilities ?? [],
+        patient_reference_base:
+          clinicalMetadata.patient_reference_base ?? clinical,
+      },
+    ],
+  });
+}
+
+function deniedReason(g: Grant, patient: string, c: Config, action: "s" | "r") {
+  if (patient !== c.patient && patient !== c.empty)
+    return "Unrecognized patient reference.";
+  const context = anchored(c) ? patientReference(c, patient) : patient;
+  let permittedAction = false;
+  const allowed = g.scope.split(/\s+/).some((scope) => {
+    const match =
+      /^(patient|system)\/(?:ImagingStudy|\*)\.(read|c?r?u?d?s?)$/.exec(scope);
+    if (!match || !(match[2] === "read" || match[2].includes(action)))
+      return false;
+    permittedAction = true;
+    if (match[1] === "patient") return g.patient === context;
+    return (
+      patient === c.patient &&
+      (g.patient === undefined || g.patient === context)
+    );
+  });
+  if (!allowed)
+    return permittedAction
+      ? "Patient outside grant context."
+      : action === "s"
+        ? "Missing ImagingStudy search scope."
+        : "Missing ImagingStudy read scope.";
+}
+
+// Apply the same release policy to inventory, reports and direct retrieval.
+export function releasedStudies(c: Config, g: Grant) {
+  const guardian = "RelatedPerson/" + (c.guardian ?? "sam-guardian");
+  const restricted =
+    g.fhirUser === guardian || g.fhirUser?.endsWith("/" + guardian);
+  return catalog(c.alternate, c.topology).filter(
+    (study) => !restricted || study === ct,
+  );
+}
+
+export function studyIdentifiers(
+  base: string,
+  uid: string,
+  accession?: string,
+) {
+  return [
+    { system: "urn:dicom:uid", value: "urn:oid:" + uid },
+    {
+      system: base + "/accession",
+      value: accession,
+      type: {
+        coding: [
+          {
+            system: "http://terminology.hl7.org/CodeSystem/v2-0203",
+            code: "ACSN",
+          },
+        ],
+      },
+    },
+  ].filter((i) => i.value);
+}
+async function search(url: URL, c: Config, g: Grant) {
+  const params = url.searchParams;
+  const patients = params.getAll("patient");
+  if (patients.length !== 1 || !patients[0])
+    return error(400, "required", "Supply one patient reference.");
+  const base = c.imagingBase;
+  const patient = [c.patient, c.empty].find(
+    (id) =>
+      !!id &&
+      (patients[0] === patientReference(c, id) ||
+        (!anchored(c) &&
+          (patients[0] === id || patients[0] === "Patient/" + id))),
+  );
+  if (!patient) return forbidden(c, "Unrecognized patient reference.");
+  const denial = deniedReason(g, patient, c, "s");
+  if (denial) return forbidden(c, denial);
+
+  // Bind continuations to the exact query and grant. A one-use paging
+  // condition applies to the entire result set, even after its counter clears.
+  const query = new URL(url);
+  const cursor = params.get("_cursor");
+  query.searchParams.delete("_cursor");
+  let offset = 0;
+  if (cursor !== null) {
+    const [index, signature] = cursor.split(":");
+    offset = Number(index);
+    if (
+      !c.diagnosticBase ||
+      params.getAll("_cursor").length !== 1 ||
+      cursor !== offset + ":" + signature ||
+      !Number.isSafeInteger(offset) ||
+      offset < 1 ||
+      !signature ||
+      !validContext(signature, c, g, "page:" + offset + ":" + query.href)
+    )
+      return forbidden(c, "Invalid or expired search continuation.");
+  }
+  const effect = offset
+    ? "page"
+    : c.diagnosticBase
+      ? consume(c.diagnosticBase, g.client_id, "search")
+      : undefined;
+  const failure = await simulate(c, "search", effect);
+  if (failure) return failure;
+
+  const bundle = {
+    resourceType: "Bundle",
+    type: "searchset",
+    link: [{ relation: "self", url: url.href }],
+  };
+  if (patient === c.empty || effect === "empty")
+    return marked(fhir({ ...bundle, total: 0, entry: [] }), "search", effect);
+  const candidates = c.archive
+    ? [await inventory(c.archive)]
+    : releasedStudies(c, g);
+  const entry = [];
+  for (const selected of candidates) {
+    const identifier = studyIdentifiers(base, selected.uid, selected.accession);
+    const found =
+      patient === c.patient &&
+      params
+        .getAll("identifier")
+        .every((param) =>
+          param
+            .split(",")
+            .some((token) =>
+              identifier.some(
+                (id) =>
+                  token === id.value || token === id.system + "|" + id.value,
+              ),
+            ),
+        );
+    if (!found) continue;
+
+    // Response-local references must resolve on this same page even without _include.
+    const endpoint = "urn:uuid:" + crypto.randomUUID();
+    const study = {
+      resourceType: "ImagingStudy",
+      id: selected.id,
+      status: "available",
+      identifier,
+      subject: { reference: patientReference(c, patient) },
+      description: selected.description,
+      started: selected.started,
+      modality: [
+        ...new Map(
+          selected.series.map((s) => [s.modality.code, s.modality]),
+        ).values(),
+      ],
+      numberOfSeries: selected.series.length,
+      numberOfInstances: selected.series.reduce(
+        (n, s) => n + s.instance.length,
+        0,
+      ),
+      endpoint: [{ reference: endpoint }],
+      series: selected.series,
+    };
+    const wado = {
+      resourceType: "Endpoint",
+      status: "active",
+      connectionType: {
+        system:
+          "http://terminology.hl7.org/CodeSystem/endpoint-connection-type",
+        code: "dicom-wado-rs",
+      },
+      payloadType: [
+        {
+          coding: [
+            {
+              system:
+                "http://terminology.hl7.org/CodeSystem/endpoint-payload-type",
+              code: "any",
+            },
+          ],
+        },
+      ],
+      address: c.base + "/wado/" + studyContext(c, g, selected.uid),
+    };
+    entry.push(
+      {
+        fullUrl: base + "/ImagingStudy/" + selected.id,
+        resource: study,
+        search: { mode: "match" },
+      },
+      { fullUrl: endpoint, resource: wado, search: { mode: "include" } },
+    );
+  }
+  const total = entry.length / 2;
+  if (effect === "page" && offset + 1 < total) {
+    const index = offset + 1;
+    const signature = studyContext(c, g, "page:" + index + ":" + query.href);
+    query.searchParams.set("_cursor", index + ":" + signature);
+    bundle.link.push({ relation: "next", url: query.href });
+  }
+  // Each match and its included Endpoint must travel together.
+  const page =
+    effect === "page" ? entry.slice(2 * offset, 2 * offset + 2) : entry;
+  return marked(fhir({ ...bundle, total, entry: page }), "search", effect);
+}
+
+// Only one available representation. Honor the most specific acceptable range.
+function accepts(header: string | null) {
+  let rank = -1,
+    quality = 0;
+  for (const range of (header || "*/*").split(",")) {
+    const [media, ...params] = range.split(";").map((v) => v.trim());
+    const specificity = ["*/*", "multipart/*", "multipart/related"].indexOf(
+      media.toLowerCase(),
+    );
+    if (specificity < 0) continue;
+    const fields = new Map(
+      params.map((param) => {
+        const [key, value = ""] = param.split("=");
+        return [
+          key.trim().toLowerCase(),
+          value.trim().replace(/^"|"$/g, "").toLowerCase(),
+        ] as const;
+      }),
+    );
+    if (fields.has("type") && fields.get("type") !== "application/dicom")
+      continue;
+    const syntax = fields.get("transfer-syntax");
+    if (syntax !== undefined && syntax !== "*" && syntax !== EVRLE) continue;
+    const q = Number(fields.get("q") ?? 1);
+    if (!Number.isFinite(q) || q < 0 || q > 1) continue;
+    const priority =
+      specificity * 4 + Number(fields.has("type")) + Number(syntax === EVRLE);
+    if (priority > rank) {
+      rank = priority;
+      quality = q;
+    } else if (priority === rank) quality = Math.max(quality, q);
+  }
+  return quality > 0;
+}
+
+async function retrieve(path: string, req: Request, c: Config, g: Grant) {
+  const denial = deniedReason(g, c.patient, c, "r");
+  if (denial) return forbidden(c, denial);
+  if (path.startsWith("/wado/studies/"))
+    return forbidden(c, "Missing study context prefix.");
+  const route =
+    /^\/wado\/([^/]+)\/studies\/([^/]+)(?:\/series\/([^/]+)(?:\/instances\/([^/]+))?)?$/.exec(
+      path,
+    );
+  if (!route) return error(404, "not-found", "Unknown WADO-RS path.");
+  const [, assertion, study, group, instance] = route;
+  if (!validContext(assertion, c, g, study))
+    return forbidden(c, "Invalid or expired study context.");
+  if (c.archive && study !== c.archive.study)
+    return forbidden(c, "Study outside archive configuration.");
+  const selected = c.archive
+    ? await inventory(c.archive)
+    : releasedStudies(c, g).find((item) => item.uid === study);
+  if (!selected) return forbidden(c, "Study unavailable under release policy.");
+  const groups = selected.series.filter((s) => !group || s.uid === group);
+  const objects = groups
+    .flatMap((s) => s.instance)
+    .filter((i) => !instance || i.uid === instance);
+  if (!objects.length)
+    return error(404, "not-found", "No matching DICOM object.");
+  if (!accepts(req.headers.get("Accept")))
+    return error(
+      406,
+      "not-supported",
+      "Only Explicit VR Little Endian DICOM is available.",
+    );
+  const effect = c.diagnosticBase
+    ? consume(c.diagnosticBase, g.client_id, "retrieval")
+    : undefined;
+  const failure = await simulate(c, "retrieval", effect);
+  if (failure) return failure;
+  const boundary = crypto.randomUUID();
+  const files =
+    "patientId" in selected
+      ? await objectsFromArchive(
+          c.archive!,
+          groups,
+          selected.patientId,
+          group,
+          instance,
+        )
+      : objects.map((i) => selected.bytes.get(i.uid)!);
+  const partial = effect === "partial" && files.length > 1;
+  const content = (partial ? files.slice(0, -1) : files).flatMap((file) => [
+    "--" +
+      boundary +
+      "\r\nContent-Type: application/dicom; transfer-syntax=" +
+      EVRLE +
+      "\r\n\r\n",
+    file,
+    "\r\n",
+  ]);
+  return marked(
+    new Response(new Blob([...content, "--" + boundary + "--\r\n"]), {
+      status: partial ? 206 : 200,
+      headers: {
+        "Content-Type":
+          'multipart/related; type="application/dicom"; boundary=' + boundary,
+        "Cache-Control": "no-store",
+        Vary: "Accept",
+      },
+    }),
+    "retrieval",
+    effect === "partial" && !partial ? undefined : effect,
+  );
+}
+
+export async function imaging(
+  req: Request,
+  config: Config,
+  grant: Grant | null,
+): Promise<Response> {
+  if (!grant || !(grant.exp > Date.now() / 1000))
+    return error(401, "login", "A valid access token is required.");
+  if (req.method !== "GET") return error(405, "not-supported", "Use GET.");
+  const url = new URL(req.url);
+  const prefix = new URL(config.base).pathname.replace(/\/$/, "");
+  const path = url.pathname.slice(prefix.length);
+  if (!url.pathname.startsWith(prefix + "/"))
+    return error(404, "not-found", "Unknown sandbox.");
+  try {
+    if (url.pathname === new URL(config.imagingBase).pathname + "/ImagingStudy")
+      return await search(url, config, grant);
+    return await retrieve(path, req, config, grant);
+  } catch (cause) {
+    if (!config.archive) throw cause;
+    return error(
+      502,
+      "exception",
+      "Could not verify the configured DICOMweb study.",
+    );
+  }
+}

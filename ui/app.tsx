@@ -1,0 +1,535 @@
+import { Footer } from "./footer";
+import { Edition, Plate } from "./art";
+import { save as remember } from "./saved";
+import { Interop } from "./interop";
+import { Instructions, ServiceFields, Reading } from "./setup";
+import { Copy, request, Developer, OperatorActivity } from "./developer";
+import { Home, Selector, modeFor, roles } from "./home";
+import { Header } from "./header";
+import { createRoot } from "react-dom/client";
+import { useState, useEffect, type FormEvent } from "react";
+import { create } from "zustand";
+
+const missing = !!document.querySelector("#root>main");
+const { pathname, search, hash } = location;
+const query = new URLSearchParams(search);
+const fragment = new URLSearchParams(hash.slice(1));
+const id = query.get("id");
+const credential = fragment.get("key");
+const debug = fragment.get("debug");
+if (debug) window.history.replaceState(null, "", pathname + search);
+const useApp = create(() => ({
+  busy: false,
+  error: "",
+}));
+async function task(fn: () => Promise<void>) {
+  useApp.setState({ busy: true, error: "" });
+  try {
+    await fn();
+  } catch (e) {
+    useApp.setState({
+      error: e instanceof Error ? e.message : "Please try again.",
+    });
+  } finally {
+    useApp.setState({ busy: false });
+  }
+}
+const clients = {
+  patient: {
+    name: "Public app",
+    hint: "For browser or mobile apps. Use the authorization code flow with PKCE S256 and no client secret.",
+  },
+  confidential: {
+    name: "Confidential app",
+    hint: "For apps with a server. Use authorization code with PKCE S256 and sign a private_key_jwt assertion when exchanging the code.",
+  },
+  backend: {
+    name: "Backend service",
+    hint: "For access without a user. Request client_credentials with a signed private_key_jwt assertion.",
+  },
+};
+type Method = keyof typeof clients;
+const presets: Record<string, string> = {
+  demo: "Images reference the EHR patient",
+  unified: "One FHIR base for records and images",
+  independent: "The imaging server uses a different patient ID",
+  mixed: "Studies are split across two imaging servers",
+};
+function Client({ data: d }: { data: any }) {
+  const { busy, error } = useApp();
+  const methods: Method[] = d.clientTypes ?? Object.keys(clients);
+  const [method, setMethod] = useState<Method>(methods[0]);
+  const [secret, setSecret] = useState(debug);
+  const backend = method === "backend";
+  const signed = method !== "patient";
+  if (secret)
+    return (
+      <Developer base={d.base} clinicalBase={d.clinicalBase} secret={secret} />
+    );
+  const register = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const v = Object.fromEntries(new FormData(e.currentTarget));
+    task(async () => {
+      let jwks;
+      if (signed) {
+        try {
+          jwks = JSON.parse(String(v.keys));
+        } catch {
+          throw Error("Paste a public JWKS as JSON.");
+        }
+        if (
+          !Array.isArray(jwks?.keys) ||
+          !jwks.keys.length ||
+          jwks.keys.some((key: any) => !key?.kid || key.d || key.k)
+        ) {
+          throw Error(
+            "Supply only public keys, each with a key ID (kid). Keep private keys on your server.",
+          );
+        }
+      }
+      const body = {
+        grant_types: [backend ? "client_credentials" : "authorization_code"],
+        token_endpoint_auth_method: signed ? "private_key_jwt" : "none",
+        redirect_uris: backend ? undefined : [v.redirect],
+        jwks,
+      };
+      const result = await request(d.registration, "POST", {
+        ...body,
+        client_name: v.name,
+      });
+      if (result.debug_key)
+        remember({
+          kind: "client",
+          id: result.client_id,
+          name: String(v.name || "Client"),
+          method: clients[method].name,
+          base: d.base,
+          clinicalBase: d.clinicalBase,
+          secret: result.debug_key,
+        });
+      setSecret(result.debug_key);
+    });
+  };
+  const args = new URLSearchParams({
+    iss: d.clinicalBase,
+    mode: method,
+    ...(backend ? { patient: d.patient } : {}),
+  });
+  if (backend && d.independentPatient)
+    args.set("independentPatient", d.independentPatient);
+  if (d.mode === "external-authorization") args.set("client_id", "");
+  else if (method === "patient") args.set("client_id", "viewer");
+  const clientUrl = "/client?" + args;
+  return (
+    <>
+      <small>
+        {d.topology ? "Shared test environment" : "Sandbox for app developers"}
+      </small>
+      <h1>{d.name}</h1>
+      {d.topology && d.topology !== "anchored" && (
+        <p>{presets[pathname.split("/")[2]]}.</p>
+      )}
+      <section className="card discovery">
+        <div className="row">
+          <h2>Clinical FHIR base</h2>
+          <a
+            target="_blank"
+            rel="noreferrer"
+            href={d.clinicalBase + "/.well-known/smart-configuration"}
+          >
+            SMART configuration ↗
+          </a>
+        </div>
+        <Copy value={d.clinicalBase} />
+        <p className="hint">Use this URL to start SMART discovery.</p>
+      </section>
+      <a className="mobile-trial" href={clientUrl}>
+        Try the reference client →
+      </a>
+      <div className="workspace">
+        <div>
+          <section className="card">
+            <h2>{backend ? "Register a service" : "Register an app"}</h2>
+            <div className="row switch" role="group" aria-label="Access method">
+              {methods.map((key) => (
+                <button
+                  key={key}
+                  disabled={busy}
+                  aria-pressed={key === method}
+                  onClick={() => {
+                    setMethod(key);
+                    useApp.setState({ error: "" });
+                  }}
+                >
+                  {clients[key].name}
+                </button>
+              ))}
+            </div>
+            <p className="hint method-help">
+              {clients[method].hint}{" "}
+              <a
+                target="_blank"
+                rel="noreferrer"
+                href={
+                  "https://hl7.org/fhir/smart-app-launch/" +
+                  (backend ? "backend-services.html" : "app-launch.html")
+                }
+              >
+                Spec · {backend ? "Backend Services" : "SMART App Launch"} ↗
+              </a>
+            </p>
+            {d.mode === "external-authorization" ? (
+              <p>
+                {d.registrationGuide ? (
+                  <a
+                    href={d.registrationGuide}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Operator’s registration instructions ↗
+                  </a>
+                ) : !d.registration ? (
+                  "Ask the operator for a client ID."
+                ) : null}{" "}
+                {d.registration && (
+                  <>
+                    Send dynamic registrations by POST to{" "}
+                    <code>{d.registration}</code>.
+                  </>
+                )}
+              </p>
+            ) : (
+              <form onSubmit={register}>
+                <label>
+                  App name
+                  <input name="name" defaultValue="My imaging app" required />
+                </label>
+                {!backend && (
+                  <label>
+                    Redirect URL (HTTPS or loopback)
+                    <input
+                      required
+                      type="url"
+                      name="redirect"
+                      placeholder="http://localhost:3000/callback"
+                    />
+                  </label>
+                )}
+                {signed && (
+                  <label>
+                    Public JWKS with key IDs (ES256 or RS384)
+                    <textarea required name="keys" placeholder='{"keys":[…]}' />
+                    <span className="hint">
+                      Keep the private key on your server.
+                    </span>
+                  </label>
+                )}
+                <button className="primary" disabled={busy}>
+                  Get client ID
+                </button>
+              </form>
+            )}
+            {error && <p role="alert">{error}</p>}
+            <p className="hint">
+              Request{" "}
+              <code>
+                {backend
+                  ? "system/ImagingStudy.rs"
+                  : "launch/patient patient/ImagingStudy.rs"}
+              </code>
+              .
+            </p>
+          </section>
+        </div>
+        <aside>
+          <section className="card">
+            <h2>
+              {d.empty && !backend ? "Sample patients" : "Sample patient"}
+            </h2>
+            <div className="account">
+              <Plate index={0} compact />
+              <b>
+                {d.mode === "complete" && "Sam · "}
+                {d.patient}
+              </b>
+              <span>
+                {d.expected ||
+                  (d.mode === "complete" ? "CT, MRI and chest X-ray" : "") ||
+                  d.studies
+                    .map(
+                      (s: any) =>
+                        s.description.replace(/^SYNTHETIC: /i, "") +
+                        " · " +
+                        s.instances +
+                        " images",
+                    )
+                    .join(" / ") ||
+                  "One mapped study"}
+              </span>
+            </div>
+            {d.empty && !backend && (
+              <div className="account empty">
+                <Plate index={3} compact />
+                <b>
+                  {d.mode === "complete" && "Robin · "}
+                  {d.empty}
+                </b>
+                <span>Optional test · No studies</span>
+              </div>
+            )}
+            {!backend && d.mode === "complete" && (
+              <p>
+                Request <code>openid fhirUser</code> to try Sam’s guardian
+                account. It can access only the CT.
+              </p>
+            )}
+            <a className="primary" href={clientUrl}>
+              Open reference client →
+            </a>
+            {d.mode === "complete" && (
+              <p className="hint">
+                Try this flow without registering your own app. Follow each
+                request and inspect the images.
+              </p>
+            )}
+            <details>
+              <summary>Example search after authorization</summary>
+              <h3>{d.patient}</h3>
+              <Copy value={d.search} />
+              {!backend && d.empty && (
+                <>
+                  <h3>{d.empty}</h3>
+                  <Copy value={d.emptySearch} />
+                </>
+              )}
+              {d.secondaryBase && <h3>Second server · {d.patient}</h3>}
+              {d.secondaryBase && (
+                <Copy
+                  value={
+                    d.secondaryBase +
+                    "/ImagingStudy?patient=ris-987&_include=ImagingStudy:endpoint"
+                  }
+                />
+              )}
+              <p>
+                Use the grant to find studies. To retrieve images, append the
+                study path to the full address of its included Endpoint.
+              </p>
+            </details>
+          </section>
+        </aside>
+      </div>
+      <Reading />
+      {d.topology && (
+        <details className="card">
+          <summary>More tests</summary>
+          <p>Each example has its own clinical base and app registration.</p>
+          {Object.entries(presets).map(([id, name]) => (
+            <a className="item" key={id} href={"/s/" + id}>
+              {name} →
+            </a>
+          ))}
+        </details>
+      )}
+    </>
+  );
+}
+const api = "/api/sandboxes" + (id ? "/" + id : "");
+function Setup({ data: d }: { data?: any }) {
+  const [picked, change] = useState<string[]>(() => {
+    if (d)
+      return roles.filter(
+        (r) =>
+          r === d.mode ||
+          (r === "external-ehr" && d.clinicalBase) ||
+          (r === "external-imaging" && d.imagingBase) ||
+          (r === "archive" && d.archiveBase),
+      );
+    const initial = (query.get("services") || query.get("mode") || "").split(
+      ",",
+    );
+    return roles.filter((r) => initial.includes(r));
+  });
+  const mode = d?.mode || modeFor(picked);
+  const { busy } = useApp();
+  const save = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const v: any = Object.fromEntries(new FormData(e.currentTarget));
+    if (!mode || mode === "client") return;
+    task(async () => {
+      if (v.inspectionKeys) {
+        try {
+          const parsed = JSON.parse(v.inspectionKeys);
+          if (
+            !Array.isArray(parsed.keys) ||
+            !parsed.keys.length ||
+            parsed.keys.some(
+              (k: any) =>
+                !k?.kid ||
+                ["d", "p", "q", "dp", "dq", "qi", "oth", "k"].some(
+                  (x) => x in k,
+                ),
+            )
+          )
+            throw Error();
+          v.inspectionKeys = parsed;
+        } catch {
+          throw Error(
+            "Use a JSON object with a keys array containing public signing keys.",
+          );
+        }
+      } else if ("inspectionKeys" in v) v.inspectionKeys = null;
+      const result = await request(
+        api,
+        d ? "PUT" : "POST",
+        { ...v, mode, allowDraft: true, enabled: !d || !!v.enabled },
+        credential,
+      );
+      const sid = d ? id! : result.id;
+      const base = location.origin + "/s/" + sid;
+      remember({
+        kind: "sandbox",
+        id: sid,
+        name: String(v.name),
+        base,
+        clinicalBase: v.clinicalBase || base + "/fhir",
+        secret: d ? credential! : result.key,
+      });
+      if (d) location.reload();
+      else location.assign("/manage?id=" + result.id + "#key=" + result.key);
+    });
+  };
+  return (
+    <>
+      <small>{d ? "Private operator settings" : "Server setup"}</small>
+      <h1>{d ? d.name : "Offer a sandbox"}</h1>
+      {!d && <Selector picked={picked} change={change} />}
+      {d && <Instructions d={d} api={api} operatorKey={credential} />}
+      {d && credential && (
+        <OperatorActivity url={api + "/activity"} secret={credential} />
+      )}
+      <section hidden={!mode || mode === "client"} className="card setup-form">
+        <h2>{d ? "Edit settings" : "Connect your services"}</h2>
+        {!d && (
+          <p>
+            Use test endpoints only. After saving, you’ll get the configuration
+            and requests to try on your servers.
+          </p>
+        )}
+        <form onSubmit={save}>
+          <label>
+            Sandbox name {mode === "complete" && "(optional)"}
+            <input
+              name="name"
+              required={mode !== "complete"}
+              defaultValue={d?.name || "My imaging sandbox"}
+              placeholder="My sandbox"
+              onFocus={(e) => {
+                if (!d && e.target.value === "My imaging sandbox")
+                  e.target.select();
+              }}
+            />
+          </label>
+          <ServiceFields d={d} picked={picked} />
+          {d && (
+            <>
+              <label>
+                <input
+                  name="enabled"
+                  type="checkbox"
+                  disabled={!d.enabled && !!d.pendingOrigins.length}
+                  defaultChecked={d.enabled}
+                />{" "}
+                Enable testing
+              </label>
+              <p>
+                Turn off testing to disable the public setup page and endpoints.
+                You can still edit this sandbox.
+              </p>
+              <p>
+                App registrations and diagnostics stay available. Changing a
+                connection resets active sessions and image links. Editing only
+                the name or instructions leaves them intact.
+              </p>
+            </>
+          )}
+          <button type="submit" disabled={busy} className="primary">
+            {d
+              ? "Save settings"
+              : picked.includes("external-ehr")
+                ? "Create sandbox and generate configuration"
+                : "Create sandbox"}
+          </button>
+        </form>
+        {picked.length > 0 && <Reading picked={picked} />}
+      </section>
+    </>
+  );
+}
+function App() {
+  const [data, set] = useState<any>();
+  const { error, busy } = useApp();
+  useEffect(() => {
+    if (error)
+      document
+        .querySelector("[role=alert]")
+        ?.scrollIntoView({ block: "nearest" });
+  }, [error]);
+  const url =
+    pathname === "/manage"
+      ? api
+      : pathname.startsWith("/s/")
+        ? pathname.replace(/\/$/, "") + "/info"
+        : "";
+  useEffect(() => {
+    if (url && !missing)
+      task(async () => {
+        const result = await request(url, "GET", undefined, credential);
+        if (pathname === "/manage" && id && credential)
+          remember({
+            kind: "sandbox",
+            id,
+            name: result.name,
+            base: result.base,
+            clinicalBase: result.setup.clinicalBase,
+            secret: credential,
+          });
+        set(result);
+      });
+  }, []);
+  return (
+    <>
+      <Header />
+      <main className="wrap">
+        {missing ? (
+          <>
+            <h1>Page unavailable</h1>
+            <p>This link may be out of date or the sandbox may be disabled.</p>
+            <a href="/">Return to SMART Imaging Access →</a>
+          </>
+        ) : url && !data ? (
+          busy ? (
+            "Loading…"
+          ) : null
+        ) : pathname === "/interop" ? (
+          <Interop />
+        ) : pathname === "/" ? (
+          <Home />
+        ) : pathname.startsWith("/s/") ? (
+          <Client data={data} />
+        ) : (
+          <Setup data={data} />
+        )}
+        {error && !(pathname.startsWith("/s/") && data) && (
+          <div role="alert">{error}</div>
+        )}
+      </main>
+      <Footer />
+    </>
+  );
+}
+createRoot(document.getElementById("root")!).render(
+  <Edition>
+    <App />
+  </Edition>,
+);

@@ -1,0 +1,145 @@
+{
+  "at": "2026-12-16T05:25:04.644Z",
+  "results": [
+    {
+      "mask": 0,
+      "combined": false,
+      "count": 4,
+      "files": 42,
+      "ms": 56
+    },
+    {
+      "mask": 8,
+      "combined": false,
+      "count": 1,
+      "files": 1,
+      "ms": 16
+    },
+    {
+      "mask": 2,
+      "combined": false,
+      "count": 1,
+      "files": 42,
+      "ms": 34
+    },
+    {
+      "mask": 4,
+      "combined": false,
+      "count": 1,
+      "files": 1,
+      "ms": 42
+    },
+    {
+      "mask": 1,
+      "combined": false,
+      "count": 1,
+      "files": 42,
+      "ms": 272
+    },
+    {
+      "mask": 3,
+      "combined": false,
+      "count": 1,
+      "files": 42,
+      "ms": 226
+    },
+    {
+      "mask": 5,
+      "combined": false,
+      "count": 1,
+      "files": 1,
+      "ms": 219
+    },
+    {
+      "mask": 6,
+      "combined": false,
+      "count": 1,
+      "files": 1,
+      "ms": 47
+    },
+    {
+      "mask": 7,
+      "combined": false,
+      "count": 1,
+      "files": 1,
+      "ms": 241
+    },
+    {
+      "mask": 9,
+      "combined": false,
+      "count": 1,
+      "files": 1,
+      "ms": 250
+    },
+    {
+      "mask": 10,
+      "combined": false,
+      "count": 1,
+      "files": 1,
+      "ms": 49
+    },
+    {
+      "mask": 11,
+      "combined": false,
+      "count": 1,
+      "files": 1,
+      "ms": 228
+    },
+    {
+      "mask": 12,
+      "combined": false,
+      "count": 1,
+      "files": 1,
+      "ms": 35
+    },
+    {
+      "mask": 13,
+      "combined": false,
+      "count": 1,
+      "files": 1,
+      "ms": 235
+    },
+    {
+      "mask": 14,
+      "combined": false,
+      "count": 1,
+      "files": 1,
+      "ms": 31
+    },
+    {
+      "mask": 15,
+      "combined": false,
+      "count": 1,
+      "files": 1,
+      "ms": 281
+    },
+    {
+      "mask": 6,
+      "combined": true,
+      "count": 1,
+      "files": 1,
+      "ms": 29
+    },
+    {
+      "mask": 7,
+      "combined": true,
+      "count": 1,
+      "files": 1,
+      "ms": 229
+    },
+    {
+      "mask": 14,
+      "combined": true,
+      "count": 1,
+      "files": 1,
+      "ms": 40
+    },
+    {
+      "mask": 15,
+      "combined": true,
+      "count": 1,
+      "files": 1,
+      "ms": 225
+    }
+  ]
+}

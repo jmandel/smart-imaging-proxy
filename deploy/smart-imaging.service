@@ -1,0 +1,31 @@
+[Unit]
+Description=SMART Imaging Access reference environment
+After=network.target
+
+[Service]
+User=smart-imaging
+Group=smart-imaging
+WorkingDirectory=/opt/smart-imaging
+Environment=PUBLIC_ORIGIN=https://smart-imaging-reference.exe.xyz
+Environment=DB_PATH=/var/lib/smart-imaging/settings.sqlite
+Environment=PORT=4210
+EnvironmentFile=-/etc/smart-imaging.env
+StateDirectory=smart-imaging
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/opt/smart-imaging/bun src/main.ts
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+MemoryMax=1G
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

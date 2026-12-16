@@ -1,0 +1,9 @@
+{
+  "StorageDirectory":"./orthanc-store",
+  "RemoteAccessAllowed":false,
+  "AuthenticationEnabled":false,
+  "DicomServerEnabled":false,
+  "HttpPort":8042,
+  "Plugins":["/usr/share/orthanc/plugins/libOrthancDicomWeb.so"],
+  "DicomWeb":{"Enable":true,"Root":"/dicom-web/","EnableWado":false}
+}

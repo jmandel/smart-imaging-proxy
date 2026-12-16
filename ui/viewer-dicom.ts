@@ -1,0 +1,140 @@
+const encoder = new TextEncoder(),
+  decoder = new TextDecoder();
+export type Part = {
+  bytes: Uint8Array<ArrayBuffer>;
+  type: string;
+  syntax?: string;
+};
+function fail(message: string): never {
+  throw new Error(message);
+}
+export function multipart(
+  bytes: Uint8Array<ArrayBuffer>,
+  type: string,
+): Part[] {
+  const match = /boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(type);
+  if (!match) {
+    if (/^application\/dicom(?:;|$)/i.test(type)) return [{ bytes, type }];
+    fail("Expected multipart DICOM with a boundary.");
+  }
+  const marker = encoder.encode("--" + (match[1] || match[2]));
+  function locate(start: number) {
+    for (
+      let i = bytes.indexOf(45, start);
+      i >= 0;
+      i = bytes.indexOf(45, i + 1)
+    ) {
+      if (
+        (!i || bytes[i - 1] === 10) &&
+        marker.every((v, j) => v === bytes[i + j])
+      )
+        return i;
+    }
+    fail("Incomplete multipart response.");
+  }
+  let start = locate(0);
+  const result = [];
+  while (bytes[start + marker.length] !== 45) {
+    const next = locate(start + marker.length);
+    const end = next - (bytes[next - 2] === 13 ? 2 : 1);
+    const h = start + marker.length;
+    const head = decoder.decode(bytes.subarray(h, Math.min(h + 8192, end)));
+    const sep = /\r?\n\r?\n/.exec(head);
+    const header = head
+      .slice(0, sep?.index)
+      .match(/content-type:\s*(application\/dicom\b[^\r\n]*)/i);
+    if (!sep || !header) fail("Expected a DICOM Content-Type on every part.");
+    result.push({
+      bytes: bytes.subarray(h + sep.index + sep[0].length, end),
+      type: header[1],
+    });
+    start = next;
+  }
+  return result;
+}
+// Small preview decoder for the sample files: unsigned monochrome Explicit VR Little Endian.
+export function decode(part: Part) {
+  const b = part.bytes;
+  if (decoder.decode(b.subarray(128, 132)) !== "DICM") return;
+  const dv = new DataView(b.buffer, b.byteOffset, b.length);
+  const u16 = (i: number) => dv.getUint16(i, true);
+  let center = NaN,
+    width = NaN,
+    intercept = 0,
+    slope = 1;
+  let x, y, bits, samples, photo, signed;
+  for (let i = 132; i + 8 <= b.length;) {
+    const tag = u16(i) * 65536 + u16(i + 2);
+    const vr = String.fromCharCode(b[i + 4], b[i + 5]);
+    const long = [
+      "OB",
+      "OD",
+      "OF",
+      "OL",
+      "OV",
+      "OW",
+      "SQ",
+      "UC",
+      "UN",
+      "UR",
+      "UT",
+    ].includes(vr);
+    if (long && i + 12 > b.length) return;
+    const length = long ? dv.getUint32(i + 8, true) : u16(i + 6);
+    i += long ? 12 : 8;
+    if (i + length > b.length) return;
+    const text = () =>
+      decoder
+        .decode(b.subarray(i, i + length))
+        .replace(/\0/g, "")
+        .trim();
+    if (tag === 0x00020010) {
+      part.syntax = text();
+      if (part.syntax !== "1.2.840.10008.1.2.1") return;
+    }
+    if (length === 2) {
+      if (tag === 0x00280010) y = u16(i);
+      if (tag === 0x00280011) x = u16(i);
+      if (tag === 0x00280100) bits = u16(i);
+      if (tag === 0x00280002) samples = u16(i);
+      if (tag === 0x00280103) signed = u16(i);
+    }
+    if (tag === 0x00280004) photo = text();
+    if (tag === 0x00281050) center = parseFloat(text());
+    if (tag === 0x00281051) width = parseFloat(text());
+    if (tag === 0x00281052) intercept = parseFloat(text());
+    if (tag === 0x00281053) slope = parseFloat(text());
+    if (tag === 0x7fe00010) {
+      if (
+        !x ||
+        !y ||
+        x * y > 16000000 ||
+        samples !== 1 ||
+        signed ||
+        photo !== "MONOCHROME2" ||
+        bits !== 16 ||
+        length < x * y * 2
+      )
+        return;
+      const pixels = new ImageData(x, y);
+      let low = 65535,
+        high = 0;
+      if (Number.isFinite(center) && width > 1 && slope > 0) {
+        low = (center - width / 2 - intercept) / slope;
+        high = low + (width - 1) / slope;
+      } else
+        for (let j = 0; j < x * y; j++) {
+          const v = u16(i + 2 * j);
+          low = Math.min(low, v);
+          high = Math.max(high, v);
+        }
+      for (let j = 0; j < x * y; j++) {
+        const value = ((u16(i + 2 * j) - low) * 255) / (high - low || 1);
+        pixels.data.fill(value, j * 4, j * 4 + 3);
+        pixels.data[j * 4 + 3] = 255;
+      }
+      return pixels;
+    }
+    i += length;
+  }
+}

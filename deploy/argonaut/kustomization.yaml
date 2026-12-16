@@ -1,0 +1,14 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: smart-imaging-sandbox
+resources:
+  - reference.yaml
+  - egress.yaml
+configMapGenerator:
+  - name: imaging-reference-proxy
+    files:
+      - default.conf
+images:
+  - name: smart-imaging-reference
+    newName: ghcr.io/jmandel/smart-imaging-proxy
+    digest: sha256:2a29ec9ad46a6d948a0d681ada68a0d8716d44a6ed259fca2c56fa084f58502f

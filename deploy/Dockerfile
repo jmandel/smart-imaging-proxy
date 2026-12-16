@@ -1,13 +1,12 @@
-# One image for the whole stack: the app, and the scripts that fetch RustFS, Orthanc and the sample data
-# onto the pod's volume. deploy/k8s runs each as its own container.
-FROM oven/bun:1.4.3-debian
-RUN apt-get update -q && apt-get install -y -q --no-install-recommends dcmtk curl unzip ca-certificates && rm -rf /var/lib/apt/lists/*
+FROM oven/bun:1.4.4-alpine
 WORKDIR /app
 COPY package.json bun.lock ./
-COPY packages/core/package.json packages/core/
-RUN bun install --frozen-lockfile --production
-COPY . .
-ENV DEMO_STORAGE=/data SOURCES_DIR=/data/sources DEMO_TAILNET=0
-EXPOSE 4605
+RUN bun install --production --frozen-lockfile
+COPY src ./src
+COPY ui ./ui
+COPY public ./public
+COPY data ./data
+COPY counterparty/*-results.json ./counterparty/
+ENV PORT=4210 DB_PATH=/data/settings.sqlite
 USER bun
-CMD ["bun", "src/main.ts"]
+CMD ["bun","src/main.ts"]
