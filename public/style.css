@@ -852,3 +852,104 @@ main details:not(.trace, .call) > summary {
   display: block;
   margin-top: 0.2rem;
 }
+.check-info {
+  display: inline-grid;
+  place-items: center;
+  vertical-align: middle;
+  width: 1.6rem;
+  height: 1.6rem;
+  margin-block: -0.25rem;
+  border-radius: 50%;
+}
+.check-info:is(:hover, :focus-visible) {
+  background: var(--accent);
+  color: var(--panel);
+}
+.check-guide main > p {
+  max-width: 72ch;
+}
+.guide-columns {
+  display: grid;
+  grid-template-columns: 14rem minmax(0, 1fr);
+  gap: 2rem;
+  margin: 2.5rem 0 50vh;
+}
+.guide-columns nav {
+  position: sticky;
+  top: 1rem;
+  align-self: start;
+  display: grid;
+  gap: 0;
+  border-top: 2px solid var(--ink);
+}
+.guide-columns nav a {
+  font-family: inherit;
+  color: var(--text);
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 0.65rem 0.2rem;
+  white-space: normal;
+}
+.guide-columns h2 {
+  margin: 0 0 1rem;
+}
+.guide-columns section + section {
+  margin-top: 3rem;
+}
+.guide-columns article {
+  padding: 1rem 1.2rem;
+  border-top: 1px solid var(--line);
+  scroll-margin-top: clamp(2rem, 17vh, 10rem);
+}
+.guide-columns article:target {
+  background: var(--tint);
+  box-shadow: inset 4px 0 var(--accent);
+  outline: none;
+}
+.guide-columns h3 {
+  margin: 0;
+  font-size: 1.1rem;
+}
+.guide-columns h3 a {
+  color: var(--ink);
+  text-decoration: none;
+  font-weight: 700;
+}
+.guide-columns h3 a:hover {
+  text-decoration: underline;
+}
+.guide-columns p {
+  margin: 0.3rem 0 0.5rem;
+}
+.guide-columns article div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 1rem;
+  font-size: 0.9rem;
+}
+@media (max-width: 46rem) {
+  .guide-columns {
+    display: block;
+  }
+  .guide-columns nav {
+    display: flex;
+    position: static;
+    flex-wrap: wrap;
+    gap: 0 0.9rem;
+    margin-bottom: 2rem;
+  }
+  .guide-columns article {
+    padding: 0.9rem;
+  }
+}
+.guide-columns article:not(:target) small {
+  display: none;
+}
+.guide-columns article small a {
+  display: inline-block;
+  margin-bottom: 0.35rem;
+  text-decoration: none;
+}
+.guide-columns article small a:hover {
+  text-decoration: underline;
+}

@@ -1,3 +1,4 @@
+import { CheckInfo } from "./check-info";
 import { useState, useEffect } from "react";
 import { areas, outcomes, type Row } from "./payload-checks";
 import { plainText, saveHTML, shareURL, type Snapshot } from "./report-data";
@@ -102,6 +103,7 @@ function Table({
             <tr key={i} data-result={r.result} data-level={r.level}>
               <th scope="row">
                 {r.title}
+                <CheckInfo title={r.title} />
                 {r.level !== "Check" && <small>{r.level}</small>}
               </th>
               <td>

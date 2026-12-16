@@ -1,3 +1,4 @@
+import { CheckInfo } from "./check-info";
 import { useState } from "react";
 import { reportText, type Finding } from "../src/checks";
 
@@ -18,6 +19,7 @@ export function CheckReport({
             <dt>
               {f.review ? "Review · " : ""}
               {f.title}
+              <CheckInfo title={f.title} app />
             </dt>
             <dd>{f.detail}</dd>
           </div>

@@ -1,3 +1,4 @@
+import { checkLink } from "../src/check-link";
 import { areas, outcomes, type Row } from "./payload-checks";
 export type Snapshot = {
   server: string;
@@ -128,6 +129,12 @@ export function saveHTML(s: Snapshot) {
       const tr = body.insertRow();
       for (const text of [r.title, r.level, r.result, r.source, r.detail])
         tr.insertCell().textContent = text;
+      const info = doc.createElement("a");
+      info.href = new URL(checkLink(r.title), location.origin).href;
+      info.target = "_blank";
+      info.rel = "noopener noreferrer";
+      info.textContent = "About this check ↗";
+      tr.cells[0].append(doc.createElement("br"), info);
     }
   }
   const a = document.createElement("a");

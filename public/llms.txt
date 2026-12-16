@@ -9,6 +9,7 @@
 - [Test a complete server]($ORIGIN/guides/browser.txt). Configure the reference client with your clinical FHIR base, callback and public keys.
 - [Supply part of a sandbox]($ORIGIN/guides/services.txt). Connect an issuer, clinical FHIR server, imaging FHIR server or archive. Get and check the configuration to publish.
 - [Check an app or sandbox]($ORIGIN/guides/checks.txt). Read a plain-language report for one grant or compare sample DICOM files with FHIR.
+- [Conformance checks]($ORIGIN/conformance). Find explanations and specification references for each server and app check.
 - [Inspect requests or simulate failures]($ORIGIN/guides/debug.txt). Use one registration’s activity, error settings and recovery controls.
 - [Create or reopen a setup]($ORIGIN/guides/setups.txt). Manage a sandbox over HTTP or exchange private links with Saved setups in the browser.
 

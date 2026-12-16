@@ -96,6 +96,28 @@ async function checkPatientChoice(page: Page, origin: string) {
   );
 }
 
+async function verifyCheckLinks(page: Page, selector: string) {
+  const missing = await page.evaluate(async (selector) => {
+    const html = await (await fetch("/conformance")).text();
+    const guide = new DOMParser().parseFromString(html, "text/html");
+    const rows = Array.from(document.querySelectorAll(selector));
+    if (!rows.length) return ["No report rows"];
+    return rows
+      .filter((row) => {
+        const a = row.querySelector<HTMLAnchorElement>("a.check-info");
+        const section = a && guide.getElementById(a.hash.slice(1));
+        return (
+          !a ||
+          a.target !== "_blank" ||
+          a.pathname !== "/conformance" ||
+          !section?.querySelector('a[href^="https://"]') ||
+          !section.querySelector("p")
+        );
+      })
+      .map((row) => row.textContent);
+  }, selector);
+  assert.deepEqual(missing, []);
+}
 async function checkReport(page: Page, total: number) {
   const panel = ".workflow-checks";
   assert.equal(await page.$(panel + "[open]"), null);
@@ -117,6 +139,7 @@ async function checkReport(page: Page, total: number) {
     ".server-report",
     (e) => (e as HTMLElement).innerText,
   );
+  await verifyCheckLinks(page, ".report-section tbody tr");
   const rows = await page.$$eval(".report-section tbody tr", (rs) =>
     rs.map((r) => r.textContent!),
   );
@@ -199,6 +222,7 @@ async function checkReport(page: Page, total: number) {
       (await snapshot.$$(".report-section tbody tr")).length,
       rows.length,
     );
+    await verifyCheckLinks(snapshot, ".report-section tbody tr");
     assert.equal(await snapshot.$(".inspect-row"), null);
     assert.equal(hits, 0);
     await snapshot.close();
@@ -496,6 +520,7 @@ try {
               assert.equal(await consolePage.$(".workflow-checks[open]"), null);
               await consolePage.click(".workflow-checks summary");
               await consolePage.waitForSelector(".check-report");
+              await verifyCheckLinks(consolePage, ".check-report dt");
               assert.match(
                 await consolePage.$eval(".check-report", (e) => e.textContent!),
                 /signed client assertion/,

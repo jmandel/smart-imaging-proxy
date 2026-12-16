@@ -1,3 +1,4 @@
+import { conformancePage } from "./conformance";
 import { timingSafeEqual, createHash } from "node:crypto";
 import { checkDiscovery } from "./check-discovery";
 import { brandIcon } from "./brand";
@@ -298,6 +299,10 @@ export function start(
       if (p === "/examples/imaging-check.mjs")
         return new Response(Bun.file(join(publicDir, p)), {
           headers: { "Content-Type": "text/javascript; charset=utf-8" },
+        });
+      if (p === "/conformance")
+        return new Response(conformancePage, {
+          headers: { "Content-Type": "text/html; charset=utf-8" },
         });
       if (p === "/report") return page(true, false, true);
       if (p === "/report.js") return script("report");
