@@ -715,3 +715,75 @@ test("owner conditions deny once, shorten and reduce grants, and revoke remains 
   expect(events.some((e: any) => e.condition === "token.short")).toBe(true);
   expect(events.some((e: any) => e.condition === "token.reduced")).toBe(true);
 });
+
+test("JWKS URL follows rotations, survives restart, and fails closed", async () => {
+  const { resetSessions } = await import("../src/auth");
+  const alg = "ES256";
+  const first = await generateKeyPair(alg),
+    next = await generateKeyPair(alg);
+  let active = first,
+    online = true;
+  const fixture = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch() {
+      return online
+        ? Response.json({
+            keys: [
+              { ...(await exportJWK(active.publicKey)), kid: "active", alg },
+            ],
+          })
+        : new Response(null, { status: 503 });
+    },
+  });
+  const old = process.env.TRUSTED_ORIGINS;
+  process.env.TRUSTED_ORIGINS = fixture.url.origin;
+  try {
+    const jwks_uri = fixture.url.href + "keys";
+    const data = {
+      jwks_uri,
+      token_endpoint_auth_method: "private_key_jwt",
+      grant_types: ["client_credentials"],
+    };
+    expect(
+      (await register({ ...data, jwks: { keys: [publicKey] } })).status,
+    ).toBe(400);
+    for (const bad of [
+      "http://example.com/jwks",
+      "https://localhost/jwks",
+      "https://example.org/jwks#x",
+    ])
+      expect((await register({ ...data, jwks_uri: bad })).status).toBe(400);
+    const registered = await register(data);
+    expect(registered.status).toBe(201);
+    const body = await registered.json();
+    expect(body.jwks_uri).toBe(jwks_uri);
+    const id = body.client_id;
+    const exchangeKey = async (pair: typeof first) =>
+      post("/token", {
+        grant_type: "client_credentials",
+        scope: "system/ImagingStudy.rs",
+        client_assertion_type: assertionType,
+        client_assertion: await new SignJWT({})
+          .setIssuer(id)
+          .setSubject(id)
+          .setAudience(base + "/token")
+          .setExpirationTime("2m")
+          .setJti(crypto.randomUUID())
+          .setProtectedHeader({ alg, kid: "active" })
+          .sign(pair.privateKey),
+      });
+    expect((await exchangeKey(first)).status).toBe(200);
+    active = next;
+    expect((await exchangeKey(first)).status).toBe(401);
+    expect((await exchangeKey(next)).status).toBe(200);
+    resetSessions(base);
+    expect((await exchangeKey(next)).status).toBe(200);
+    online = false;
+    expect((await exchangeKey(next)).status).toBe(401);
+  } finally {
+    fixture.stop(true);
+    if (old === undefined) delete process.env.TRUSTED_ORIGINS;
+    else process.env.TRUSTED_ORIGINS = old;
+  }
+});

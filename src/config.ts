@@ -283,6 +283,13 @@ export function openStore(path: string) {
   db.exec(
     "CREATE TABLE IF NOT EXISTS sandbox (id TEXT PRIMARY KEY, owner TEXT NOT NULL, settings TEXT NOT NULL)",
   );
+  if (
+    !db
+      .query("pragma table_info(sandbox)")
+      .all()
+      .some((r: any) => r.name === "created")
+  )
+    db.exec("alter table sandbox add column created integer");
   const read = db.query("SELECT settings FROM sandbox WHERE id=?");
   const presets = new Map<string, Settings>();
   for (const topology of [
@@ -297,6 +304,25 @@ export function openStore(path: string) {
       ...(topology === "anchored" ? { artPatient: "art-example" } : {}),
     });
   return {
+    inventory() {
+      const rows = db
+        .query("SELECT id,created,settings FROM sandbox ORDER BY created DESC")
+        .all() as { id: string; created: number | null; settings: string }[];
+      return [
+        ...Array.from(presets, ([id, s]) => ({
+          id,
+          s,
+          created: null,
+          builtin: true,
+        })),
+        ...rows.map((r) => ({
+          id: r.id,
+          s: JSON.parse(r.settings) as Settings,
+          created: r.created,
+          builtin: false,
+        })),
+      ];
+    },
     presets: () => presets.keys(),
     get(id: string): Settings | undefined {
       if (presets.has(id)) return presets.get(id);
@@ -316,10 +342,11 @@ export function openStore(path: string) {
     create(s: Settings) {
       const id = random().slice(0, 12),
         key = random();
-      db.run("INSERT INTO sandbox VALUES(?,?,?)", [
+      db.run("INSERT INTO sandbox(id,owner,settings,created) VALUES(?,?,?,?)", [
         id,
         digest(key),
         JSON.stringify(s),
+        Date.now(),
       ]);
       return { id, key };
     },

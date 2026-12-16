@@ -1,4 +1,5 @@
 export interface Config {
+  clientKeys?: (path: string) => Promise<{ keys: import("jose").JWK[] }>;
   diagnosticBase?: string;
   explain?: (reason: string) => void;
   base: string;

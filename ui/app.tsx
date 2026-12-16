@@ -1,3 +1,5 @@
+import { presets } from "./presets";
+import { OperatorRegistrations } from "./inventory";
 import { Admin } from "./admin";
 import { Footer } from "./footer";
 import { Edition, AccountMark } from "./art";
@@ -54,24 +56,6 @@ const clients = {
 };
 type Method = keyof typeof clients;
 
-const presets: Record<string, [string, string]> = {
-  demo: [
-    "Shared patient URL",
-    "Search the imaging server with Sam’s full clinical Patient URL.",
-  ],
-  unified: [
-    "One FHIR base",
-    "Search for sam-example at the same FHIR base that serves Sam’s patient record.",
-  ],
-  independent: [
-    "Separate patient IDs",
-    "Sam is sam-example on the clinical server and ris-987 on the imaging server.",
-  ],
-  mixed: [
-    "Two imaging servers",
-    "Search the first server with Sam’s clinical Patient URL and the second with ris-987.",
-  ],
-};
 function Client({ data: initial }: { data: any }) {
   const [d, setData] = useState(initial);
   const [layouts] = useState(
@@ -84,6 +68,7 @@ function Client({ data: initial }: { data: any }) {
     () => methods.find((m) => m === query.get("mode")) ?? methods[0],
   );
   const [secret, setSecret] = useState(debug);
+  const [byURL, useURL] = useState(false);
   const backend = method === "backend";
   const signed = method !== "patient";
 
@@ -120,14 +105,24 @@ function Client({ data: initial }: { data: any }) {
     grant_types: [backend ? "client_credentials" : "authorization_code"],
     token_endpoint_auth_method: signed ? "private_key_jwt" : "none",
     redirect_uris: backend ? undefined : [redirect],
-    jwks: signed ? jwks : undefined,
+    ...(signed
+      ? byURL
+        ? {
+            jwks_uri:
+              typeof jwks === "string"
+                ? jwks
+                : "https://app.example.org/jwks.json",
+          }
+        : { jwks }
+      : {}),
   });
   const register = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const v = Object.fromEntries(new FormData(e.currentTarget));
     task(async () => {
       let jwks;
-      if (signed) {
+      if (signed && byURL) jwks = String(v.jwks_uri).trim();
+      else if (signed) {
         try {
           jwks = JSON.parse(String(v.keys));
         } catch {
@@ -297,7 +292,10 @@ function Client({ data: initial }: { data: any }) {
                         ? "a confidential app"
                         : "a public app"}
                     .{" "}
-                    {signed && "Replace the example key with your public JWK. "}
+                    {signed &&
+                      (byURL
+                        ? "Use your public JWKS URL. "
+                        : "Replace the example key with your public JWK. ")}
                     {!backend && "Use your app’s redirect URL."}
                   </p>
                   <Copy
@@ -352,20 +350,56 @@ function Client({ data: initial }: { data: any }) {
                     </label>
                   )}
                   {signed && (
-                    <label>
-                      Public JWKS with key IDs{" "}
-                      <span className="field-format">
-                        ES256, ES384 or RS384
-                      </span>
-                      <textarea
-                        required
-                        name="keys"
-                        placeholder='{"keys":[…]}'
-                      />
-                      <span className="hint">
-                        Keep the private key on your server.
-                      </span>
-                    </label>
+                    <div>
+                      <div
+                        className="switch"
+                        role="group"
+                        aria-label="Public signing keys"
+                      >
+                        {[false, true].map((url) => (
+                          <button
+                            key={String(url)}
+                            type="button"
+                            aria-pressed={byURL === url}
+                            onClick={() => useURL(url)}
+                          >
+                            {url ? "JWKS URL" : "Paste JWKS"}
+                          </button>
+                        ))}
+                      </div>
+                      {byURL ? (
+                        <label>
+                          Public JWKS URL
+                          <input
+                            type="url"
+                            name="jwks_uri"
+                            required
+                            placeholder="https://app.example.org/jwks.json"
+                          />
+                          <span className="hint">
+                            We read this public HTTPS address at registration
+                            and each time you request a token. Rotate keys at
+                            the same URL.
+                          </span>
+                        </label>
+                      ) : (
+                        <label>
+                          Public JWKS
+                          <textarea
+                            required
+                            name="keys"
+                            placeholder='{"keys":[…]}'
+                          />
+                          <span className="hint">
+                            Keep your private key on your server.
+                          </span>
+                        </label>
+                      )}
+                      <p className="hint">
+                        Use ES256, ES384 or RS384 with a distinct key ID for
+                        each signing key.
+                      </p>
+                    </div>
                   )}
                   <button className="primary" disabled={busy}>
                     Get client ID
@@ -560,7 +594,13 @@ function Setup({ data: d }: { data?: any }) {
       {!d && <Selector same={same} picked={picked} change={change} />}
       {d && <Instructions d={d} api={api} operatorKey={credential} />}
       {d && credential && (
-        <OperatorActivity url={api + "/activity"} secret={credential} />
+        <>
+          <OperatorRegistrations
+            url={api + "/registrations"}
+            secret={credential}
+          />
+          <OperatorActivity url={api + "/activity"} secret={credential} />
+        </>
       )}
       <section hidden={!mode || mode === "client"} className="card setup-form">
         <h2>{d ? "Edit settings" : "Connect your services"}</h2>

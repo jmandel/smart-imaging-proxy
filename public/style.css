@@ -986,3 +986,14 @@ main details:not(.trace, .call) > summary {
   margin-top: 0.45rem;
   font-size: 0.83rem;
 }
+
+.sharing { margin: 1rem 0; padding: .85rem 1rem; border: 1px solid var(--line); overflow-wrap: anywhere; min-width: 0; }
+.sharing > section { margin-block: 1rem; padding: 1rem 0; border-top: 1px solid var(--line); }
+.sharing summary { font-weight: 650; cursor: pointer; }
+.sharing small { text-transform: uppercase; letter-spacing: .04em; }
+.sharing :is(button, details) { margin-block: .4rem; }
+.sharing label { display: block; margin: .75rem 0; }
+.share-fields > div, .share-event {display: flex; gap: .3rem 1rem; flex-wrap: wrap; border-block-start: 1px solid var(--line); padding: .4rem 0; font-size: .9rem;}
+.share-fields dt { font-weight: 650; flex: 0 0 9rem; }
+.share-fields dd { margin: 0; flex: 1 1 14rem; min-width:0; }
+.share-event code { white-space: normal; }

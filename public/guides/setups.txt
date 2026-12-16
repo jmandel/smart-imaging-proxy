@@ -8,7 +8,7 @@ For a standalone sandbox, POST application/json to $ORIGIN/api/sandboxes with {"
 
 Opening private_url, including its fragment, verifies access and adds an entry to Saved setups. A sandbox and each of its clients have separate links.
 
-- Sandbox operator link — $ORIGIN/manage?id=<id>#key=<key> opens service configuration and sandbox activity.
+- Sandbox operator link — $ORIGIN/manage?id=<id>#key=<key> opens service configuration, app registrations and sandbox activity. GET $ORIGIN/api/sandboxes/<id>/registrations with the operator bearer returns registration aliases, names, modes, callback paths, key sources and available timestamps. A null response means the external authorization server manages registrations.
 - Client developer link — S#debug=<debug_key> opens activity and test controls for one registration. The reference registration response includes this private_url.
 
 ## Use a saved browser setup from an agent
@@ -18,7 +18,7 @@ Saved setups → Copy for agent exports one entry. Copy all for agent exports al
 - For kind=sandbox, use the key fragment as Authorization: Bearer <key> on $ORIGIN/api/sandboxes/<id> and its subresources.
 - For kind=client, use the debug fragment as Authorization: Bearer <debug_key> on S/diagnostics and S/conditions. The client ID is the entry’s id.
 
-Private links and exports contain credentials for the issuing reference site. The public setup URL is S without a fragment. Exports omit OAuth tokens, cookies, archive credentials and signing keys. A signed client can reuse its key in the original browser profile. An independent agent can register its own public key. Forget removes the local bookmark only.
+Private links and exports contain credentials for the issuing reference site. The public setup URL is S without a fragment. Exports omit OAuth tokens, cookies, archive credentials and signing keys. Copy all includes a management array when dedicated identities or submissions are saved. These private links control signing keys and connection publication. An independent agent can register its own public key. Forget removes the local bookmark only.
 
 The connections array in the JSON lists saved reference client settings separately from private links. Each id identifies a local profile. In the originating browser open $ORIGIN/client?connection=<id> to edit it. The client field is the OAuth client ID. A copied profile excludes signing keys, tokens and trust decisions.
 

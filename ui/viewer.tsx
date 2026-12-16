@@ -1,3 +1,12 @@
+import { Featured, IdentityTools, Share, Submission } from "./sharing";
+import {
+  review,
+  reviewKey,
+  sharedPath,
+  selectedIdentity,
+  setupId,
+  api,
+} from "./library";
 import { expectedRefusal } from "./transfer";
 import { connections, method } from "./connections";
 import { ServerReport } from "./server-report";
@@ -23,7 +32,7 @@ import {
   startWithPicker,
   switchServer,
   registerOnly,
-  registrationMetadata,
+  registrationDetails,
   redirect,
   task,
   connect,
@@ -58,16 +67,29 @@ function Copy({ value, label }: { value: string; label: string }) {
   );
 }
 function Setup() {
-  const { iss, backend, signed, alg, scope, busy, override } = useViewer();
+  const { iss, backend, signed, alg, scope, busy, override, useKeyURL } =
+    useViewer();
+  const { identity, sharedId } = useViewer();
+  const [revision, bump] = useState(0);
+  const [ring, showRing] = useState<any>();
   const [metadata, update] = useState<any>();
   useEffect(() => {
     let current = true;
     update(undefined);
     if (!URL.canParse(iss)) return;
     const delay = setTimeout(() => {
-      registrationMetadata()
+      registrationDetails()
         .then((v) => {
-          if (current) update(v);
+          if (current) {
+            update(v.metadata);
+            showRing(v.ring);
+            if (identity !== "shared" && v.ring) {
+              const active = v.ring.keys.find((k: any) =>
+                v.ring.active.includes(k.kid),
+              );
+              if (active && active.alg !== alg) set({ alg: active.alg });
+            }
+          }
         })
         .catch((e) => {
           if (current) set({ error: e.message });
@@ -77,7 +99,12 @@ function Setup() {
       current = false;
       clearTimeout(delay);
     };
-  }, [iss, backend, signed, alg, scope]);
+  }, [iss, backend, signed, alg, scope, identity, revision]);
+  const keyURL = ring && location.origin + ring.url;
+  const registration =
+    keyURL && useKeyURL
+      ? { ...metadata, jwks: undefined, jwks_uri: keyURL }
+      : metadata;
   const keys = metadata?.jwks && JSON.stringify(metadata.jwks, null, 2);
   return (
     <section className="setupdetail">
@@ -139,7 +166,7 @@ function Setup() {
           <label>
             Signing algorithm
             <select
-              disabled={busy}
+              disabled={busy || identity !== "shared"}
               id="alg"
               value={alg}
               onChange={(e) =>
@@ -162,8 +189,14 @@ function Setup() {
           </label>
           <p>
             Register <code>private_key_jwt</code> and the public key set below.{" "}
-            This test client keeps the signing key in this browser for this
-            server, access method and algorithm. Clearing site data removes it.{" "}
+            The reference service signs client assertions. Your browser
+            exchanges them directly with the token endpoint.{" "}
+            {identity === "shared" && (
+              <strong>
+                Anyone can use the shared identity. Register it only for
+                synthetic test access.
+              </strong>
+            )}{" "}
             <a
               target="_blank"
               rel="noreferrer"
@@ -174,6 +207,23 @@ function Setup() {
           </p>
           {keys ? (
             <>
+              {!sharedId && (
+                <IdentityTools
+                  id={identity}
+                  alg={alg}
+                  choose={(id, next) => {
+                    set({
+                      identity: id,
+                      alg: next as Algorithm,
+                      useKeyURL: true,
+                      ...(id !== identity
+                        ? { client: "", profileId: "", debugLink: "" }
+                        : {}),
+                    });
+                    bump((n) => n + 1);
+                  }}
+                />
+              )}
               <textarea
                 id="jwks"
                 aria-label="Public JWKS"
@@ -193,10 +243,31 @@ function Setup() {
                   Save JWKS
                 </a>
               </div>
-              <p>
-                If the operator needs a JWKS URL, host this public file on your
-                own HTTPS site.
+              <label>
+                Public JWKS URL
+                <input
+                  readOnly
+                  value={keyURL}
+                  onFocus={(e) => e.currentTarget.select()}
+                />
+              </label>
+              <Copy value={keyURL} label="Copy JWKS URL" />
+              <p className="hint">
+                The URL stays the same across browsers and key changes.
+                {location.protocol === "http:" &&
+                  " Local URLs work only where this server is reachable."}
               </p>
+              <label>
+                Signing keys for dynamic registration and JSON
+                <select
+                  disabled={busy}
+                  value={useKeyURL ? "url" : "inline"}
+                  onChange={(e) => set({ useKeyURL: e.target.value === "url" })}
+                >
+                  <option value="inline">Include public keys (jwks)</option>
+                  <option value="url">Use public URL (jwks_uri)</option>
+                </select>
+              </label>
             </>
           ) : (
             <p>Enter a clinical FHIR base to prepare a key.</p>
@@ -206,8 +277,11 @@ function Setup() {
       {metadata && (
         <details>
           <summary>Registration JSON</summary>
-          <pre>{JSON.stringify(metadata, null, 2)}</pre>
-          <Copy value={JSON.stringify(metadata, null, 2)} label="Copy JSON" />
+          <pre>{JSON.stringify(registration, null, 2)}</pre>
+          <Copy
+            value={JSON.stringify(registration, null, 2)}
+            label="Copy JSON"
+          />
         </details>
       )}
       <details>
@@ -272,6 +346,7 @@ function ServerPicker({
       >
         Reference sandbox<span>Built-in sample patients</span>
       </button>
+      <Featured />
       {saved.length > 0 && (
         <>
           <b>Saved connections</b>
@@ -343,9 +418,10 @@ function Connection() {
     debugLink,
     error,
   } = useViewer();
-  const { profileName, profileId, saveStatus } = useViewer();
+  const settings = useViewer();
+  const { profileName, profileId, saveStatus, identity, sharedId } = settings;
   const authorizing = useViewer((s) => s.authorizing);
-  const [configuring, configure] = useState(false);
+  const [configuring, configure] = useState(!!selectedIdentity);
   const [picking, pick] = useState(startWithPicker);
   const [editing, edit] = useState<(() => void) | null>(null);
   useEffect(() => {
@@ -361,6 +437,9 @@ function Connection() {
     const local = preset(value);
     set({
       iss: value,
+      sharedId: "",
+      preview: false,
+      identity: "shared",
       saveStatus: "",
       profileName: "",
       profileId: "",
@@ -399,6 +478,24 @@ function Connection() {
           ),
         )}
       </ol>
+      {settings.preview && (
+        <p role="status">
+          <strong>Organizer preview</strong> · Connecting sends requests to the
+          listed server. This preview does not publish the connection.
+        </p>
+      )}
+      {sharedId && (
+        <p>
+          {backend
+            ? "Anyone with an approved link can request backend access. "
+            : ""}
+          The organizer and submitter can see operation names, response statuses
+          and flow IDs.
+        </p>
+      )}
+      {step === 2 && !sharedId && (!signed || identity === "shared") && (
+        <Share settings={settings} key={[client, iss, profileId].join()} />
+      )}
       {step === 2 ? (
         <div className="row client-target">
           <div>
@@ -416,6 +513,8 @@ function Connection() {
             onClick={() => {
               const snapshot = {
                 iss,
+                identity,
+                useKeyURL: settings.useKeyURL,
                 profileName,
                 profileId,
                 saveStatus,
@@ -467,7 +566,7 @@ function Connection() {
             <div>
               <b>
                 {builtIn
-                  ? "Reference sandbox"
+                  ? profileName || "Reference sandbox"
                   : profileName || "External server"}
               </b>
               <code>{iss}</code>
@@ -496,7 +595,7 @@ function Connection() {
                   profileName: "",
                   saveStatus: "",
                   signed: s,
-                  client: recalled(iss, b, s, alg),
+                  client: recalled(iss, b, s, alg, identity),
                   scope: defaultScope(iss, b),
                   error: "",
                   debugLink: "",
@@ -517,6 +616,12 @@ function Connection() {
                 ? "Use authorization code with PKCE. The client signs the token request with its private key."
                 : "Use authorization code with PKCE. No signing key required."}
           </p>
+          {signed && identity === "shared" && (
+            <p className="mode-note">
+              The shared reference client is available to everyone. Use
+              synthetic test access only.
+            </p>
+          )}
           {backend &&
             (iss === demo ? (
               <label>
@@ -670,7 +775,7 @@ function Connection() {
             >
               Check discovery only
             </button>
-            {!builtIn && (
+            {!builtIn && !sharedId && (
               <details
                 className="save-connection"
                 key={profileId}
@@ -1241,12 +1346,67 @@ function SandboxReport({ open }: { open: boolean }) {
   );
 }
 function Viewer() {
+  const [loading, wait] = useState(
+    sharedPath || review ? "Loading connection…" : "",
+  );
+  useEffect(() => {
+    const id = sharedPath || review;
+    if (!id) return;
+    api("/api/connections/" + id, undefined, review ? reviewKey(id) : "")
+      .then((r) => {
+        const {
+          iss,
+          client,
+          alg,
+          backend,
+          signed,
+          scope,
+          override,
+          patient,
+          independentPatient,
+          identity,
+          useKeyURL,
+        } = r;
+        set({
+          iss,
+          client,
+          alg,
+          backend,
+          signed,
+          scope,
+          override,
+          patient,
+          independentPatient,
+          identity,
+          useKeyURL,
+          profileName: r.name,
+          sharedId: id,
+          preview: !!review,
+        });
+        wait("");
+      })
+      .catch(() =>
+        wait(
+          "Connection unavailable. Request a new preview or check the published link.",
+        ),
+      );
+  }, []);
+
   const count = useViewer((s) => s.calls.length);
   const base = useViewer((s) => s.iss);
   const isConnected = useViewer((s) => s.connected);
   const idle = useViewer(
     (s) => !!s.authorizing || (!s.steps.length && !s.error && !s.busy),
   );
+  if (loading || setupId)
+    return (
+      <>
+        <Header />
+        <main className="wrap viewer">
+          {setupId ? <Submission /> : <p role="status">{loading}</p>}
+        </main>
+      </>
+    );
   return (
     <>
       <Header />

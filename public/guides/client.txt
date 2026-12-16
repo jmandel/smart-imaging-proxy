@@ -18,6 +18,12 @@ Let S = $ORIGIN/s/demo and C = S/fhir. GET C/.well-known/smart-configuration. Us
 
 Replace key placeholders with the public coordinates of your own P-256 key. ES384 with P-384 and RS384 with RSA public n and e also work. Set a distinct kid on each signing key. Registration accepts public keys only. An HTTP 201 response includes {"client_id":"<id>","debug_key":"<private capability>",...}. Both are local to this registration. For UI registration enter the same values on S and submit the registration form. Save the returned developer link securely.
 
+For either signed client type you can replace jwks with jwks_uri. Send exactly one. For example:
+
+    {"client_name":"Rotating backend","grant_types":["client_credentials"],"token_endpoint_auth_method":"private_key_jwt","jwks_uri":"https://app.example.org/jwks.json"}
+
+Publish a JSON object with a keys array containing 1–8 public signing keys on a public HTTPS endpoint (port 443, no redirects or login, 64 KiB maximum). The sandbox reads that URL at registration and on every signed token request, including after a restart. If the key set cannot be loaded, signed authentication fails. To rotate keys, publish both public keys with distinct kid values, switch to signing with the new key, then remove the old one. Already issued access tokens keep their original expiry.
+
 ## User authorization
 
 Generate random state and a 32-byte random base64url PKCE verifier. Challenge = unpadded base64url(SHA256(ASCII(verifier))). Navigate to S/authorize with URL-encoded query fields:

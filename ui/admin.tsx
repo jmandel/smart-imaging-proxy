@@ -1,3 +1,7 @@
+import { organizerSession, rememberOrganizer } from "./organizer-session";
+import { sandboxLabel } from "./presets";
+import { SandboxInventory } from "./inventory";
+import { AdminConnections } from "./sharing";
 import { useEffect, useState } from "react";
 import type { Activity } from "../src/metrics";
 import { ActivityDialog, LiveActivity, ActivityRow } from "./developer";
@@ -304,15 +308,20 @@ function Timeline({
 }
 function takeOrganizerKey() {
   const key = new URLSearchParams(location.hash.slice(1)).get("key");
-  if (location.hash) history.replaceState(null, "", location.pathname);
+  if (location.hash)
+    history.replaceState(null, "", location.pathname + location.search);
   return key?.trim() || "";
 }
 export function Admin() {
-  const [token, signIn] = useState(takeOrganizerKey);
+  const [token, signIn] = useState(
+    () => takeOrganizerKey() || organizerSession(),
+  );
   useEffect(() => {
     const open = () => {
       const key = takeOrganizerKey();
       if (key) {
+        rememberOrganizer("");
+        browse("Activity");
         show(undefined);
         signIn(key);
         reload((n) => n + 1);
@@ -321,10 +330,14 @@ export function Admin() {
     window.addEventListener("hashchange", open);
     return () => window.removeEventListener("hashchange", open);
   }, []);
-  // One handoff to a newly opened tab. Never persist the key or put it in the link.
+  // A drill-down normally inherits session storage. Fall back to the one-time handoff when storage is blocked.
   useEffect(() => {
     const parent = window.opener;
-    if (!parent || token || !sandbox) return;
+    if (!parent || !sandbox) return;
+    if (token) {
+      window.opener = null;
+      return;
+    }
     const receive = (e: MessageEvent) => {
       if (
         e.origin !== location.origin ||
@@ -348,7 +361,7 @@ export function Admin() {
   const [message, notify] = useState("");
   const [paused, pause] = useState(false);
   const [scope, openScope] = useState<Scope>();
-  const [tab, browse] = useState("Requests");
+  const [tab, browse] = useState("Activity");
   const [text, search] = useState("");
   const [term, match] = useState("");
   useEffect(() => {
@@ -364,7 +377,7 @@ export function Admin() {
   if (metric !== "requests" && metric !== "activeSandboxes")
     params.set("metric", metric);
   for (const [k, v] of Object.entries(filters)) if (v) params.set(k, v);
-  if (term && tab === "Requests") params.set("q", term);
+  if (term && tab === "Activity") params.set("q", term);
   const query = params.toString();
   useEffect(() => more(30), [query, tab]);
   const [loaded, mark] = useState("");
@@ -396,6 +409,8 @@ export function Admin() {
     window.addEventListener("message", handoff);
   }
   function logout() {
+    rememberOrganizer("");
+    history.replaceState(null, "");
     signIn("");
     show(undefined);
     filter({});
@@ -405,10 +420,10 @@ export function Admin() {
     pause(false);
     openScope(undefined);
     search("");
-    browse("Requests");
+    browse("Activity");
   }
   useEffect(() => {
-    if (!token) return;
+    if (!token || tab !== "Activity") return;
     const ctrl = new AbortController();
     let timer: number;
     async function poll(live = false) {
@@ -428,6 +443,15 @@ export function Admin() {
         if (!response.ok) throw Error();
         const next: Activity = await response.json();
         if (ctrl.signal.aborted) return;
+        if (!live) {
+          rememberOrganizer(token);
+          const savedTab = history.state?.organizerTab;
+          if (
+            !sandbox &&
+            (savedTab === "Connections" || savedTab === "Sandboxes")
+          )
+            browse(savedTab);
+        }
         if (
           !live ||
           !document.querySelector(
@@ -452,18 +476,10 @@ export function Admin() {
       ctrl.abort();
       clearTimeout(timer);
     };
-  }, [token, query, paused, refresh]);
+  }, [token, query, paused, refresh, tab]);
   function choose(key: Metric, bucket = "") {
     select(key);
-    browse(
-      bucket || sandbox
-        ? "Requests"
-        : key === "activeApps"
-          ? "Apps"
-          : key === "activeSandboxes"
-            ? "Sandboxes"
-            : "Requests",
-    );
+    browse("Activity");
     filter((prev) => ({ ...prev, bucket }));
   }
   function reset() {
@@ -476,12 +492,12 @@ export function Admin() {
   }
   function inspect(next: Filters) {
     reset();
-    browse("Requests");
+    browse("Activity");
     filter(next);
   }
   const title = client
     ? data?.apps.find((a) => a.client === client)?.name || client
-    : sandbox || "Sandbox activity";
+    : sandboxLabel(sandbox) || "Organizer dashboard";
   useEffect(() => {
     document.title = title + " · SMART Imaging";
   }, [title]);
@@ -497,16 +513,13 @@ export function Admin() {
           notify("");
         }}
       >
-        <h1>Sandbox activity</h1>
-        <p>
-          Read-only access for organizers. Closing or refreshing this tab signs
-          you out.
-        </p>
+        <h1>Organizer dashboard</h1>
+        <p>This tab remembers your key across reloads. Sign out to clear it.</p>
         <label>
           Organizer key
           <input name="access" required type="password" autoComplete="off" />
         </label>
-        <button className="primary">View activity</button>
+        <button className="primary">Open dashboard</button>
         {status}
       </form>
     );
@@ -550,23 +563,6 @@ export function Admin() {
   if (order === "earliest") events.reverse();
   if (order === "slowest") events.sort((a, b) => b.ms - a.ms);
   const current = data.apps.find((a) => a.client === client);
-  const names = term.toLowerCase().split(/\s+/);
-  const apps = data.apps.filter((a) =>
-    names.every((word) =>
-      [a.name, a.sandbox, a.client, modes[a.mode]]
-        .join(" ")
-        .toLowerCase()
-        .includes(word),
-    ),
-  );
-  const sandboxes = [
-    ...new Set([...data.facets.sandboxes, ...data.apps.map((a) => a.sandbox)]),
-  ].sort();
-  const visibleBoxes = sandboxes.filter(
-    (s) =>
-      s.toLowerCase().includes(term.toLowerCase()) ||
-      apps.some((a) => a.sandbox === s),
-  );
   return (
     <div className={"organizer" + (sandbox ? " scoped" : "")}>
       <div className="tools admin-title">
@@ -576,240 +572,197 @@ export function Admin() {
               ? "App activity"
               : sandbox
                 ? "Sandbox activity"
-                : "Organizer"}{" "}
-            · Read only
+                : "Organizer · " + tab}
           </small>
           <h1>{title}</h1>
         </div>
         {client && (
-          <button onClick={() => drill({ sandbox })}>{sandbox} ↗</button>
+          <button onClick={() => drill({ sandbox })}>
+            {sandboxLabel(sandbox)} ↗
+          </button>
         )}
         {current && (
           <span>
             {modes[current.mode]} · {current.client.slice(0, 6)}
           </span>
         )}
-        <button onClick={() => pause(!paused)}>
-          {paused ? "Resume" : "Pause"}
-        </button>
+        {tab === "Activity" && (
+          <button onClick={() => pause(!paused)}>
+            {paused ? "Resume" : "Pause"}
+          </button>
+        )}
         <button onClick={() => reload(refresh + 1)}>Refresh</button>
         <button onClick={logout}>Sign out</button>
       </div>
       {status}
-      <div className="tools">
-        {[15, 60, 1440, 2880, 20160].map((n) => (
-          <button
-            key={n}
-            aria-pressed={minutes === n}
-            onClick={() => {
-              if (n !== minutes) {
-                windowSize(n);
-                filter((prev) => ({ ...prev, bucket: "" }));
-              }
-            }}
-          >
-            {n === 15 ? "15 min" : n === 20160 ? "14 days" : n / 60 + " h"}
-          </button>
-        ))}
-        <small>
-          {paused ? "Paused" : "Updated"} {data.asOf.slice(11, 19)} UTC ·
-          Counting since {utc(data.coverageStart)} UTC
-        </small>
-      </div>
-      <Trends {...{ data, metric, choose }} bucket={filters.bucket} />
-      <div className="tools minor-metrics">
-        {(["simulated", "empty", "unattributed", "upstreamErrors"] as const)
-          .filter(
-            (k) =>
-              !sandbox ||
-              (k !== "simulated" && (!client || k === "upstreamErrors")),
-          )
-          .map((k) => (
+      {!sandbox && (
+        <div className="tools browse">
+          {["Activity", "Sandboxes", "Connections"].map((k) => (
             <button
               key={k}
-              aria-pressed={metric === k}
-              onClick={() => choose(k)}
-            >
-              {metrics[k]} · {t[k]}
-            </button>
-          ))}
-        <small>
-          Other errors · {t.clientErrors} 4xx · {t.serverErrors} 5xx
-        </small>
-      </div>
-      {!sandbox && <History rows={data.history} />}
-      <details className="stages">
-        <summary>Successful requests by access method</summary>
-        <p>
-          Successful requests observed here. Apps may cache discovery or call
-          external services directly.
-        </p>
-        <div className="scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Access</th>
-                {Object.values(steps)
-                  .slice(0, 5)
-                  .map((l) => (
-                    <th key={l}>{l}</th>
-                  ))}
-              </tr>
-            </thead>
-            <tbody>
-              {Object.entries(modes).map(([key, label]) => (
-                <tr key={key}>
-                  <th>{label}</th>
-                  {Object.keys(steps)
-                    .slice(0, 5)
-                    .map((op) => {
-                      const stage = data.stages.find(
-                        (s) => s.mode === key && s.operation === op,
-                      );
-                      return (
-                        <td key={op}>
-                          {op === "authorization" && key === "backend" ? (
-                            "—"
-                          ) : (
-                            <button
-                              disabled={!stage}
-                              onClick={() =>
-                                inspect({ mode: key, operation: op })
-                              }
-                            >
-                              {stage?.success || 0}
-                              {stage?.empty
-                                ? " (" + stage.empty + " empty)"
-                                : ""}
-                            </button>
-                          )}
-                        </td>
-                      );
-                    })}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </details>
-      <section className="explorer">
-        {!sandbox ? (
-          <div className="tools browse">
-            {["Requests", "Sandboxes", "Apps"].map((k) => (
-              <button
-                key={k}
-                aria-pressed={tab === k}
-                onClick={() => {
-                  if (tab === k) return;
-                  search("");
-                  match("");
-                  browse(k);
-                }}
-              >
-                {k}
-                {k === "Apps"
-                  ? " · " + data.apps.length
-                  : k === "Sandboxes"
-                    ? " · " + sandboxes.length
-                    : ""}
-              </button>
-            ))}
-          </div>
-        ) : (
-          <div className="scope-note">
-            <strong>Request activity</strong> · Latest 100 requests visible to
-            the {client ? "app developer" : "sandbox operator"} in this period.
-            Charts count all requests in scope.
-          </div>
-        )}
-        <div className="tools lookup">
-          <input
-            type="search"
-            aria-label="Search activity"
-            placeholder={
-              tab === "Requests"
-                ? "Request or grant ID, app, sandbox, status, path…"
-                : "Search by sandbox or app"
-            }
-            value={text}
-            onChange={(e) => search(e.target.value)}
-          />
-          {minutes !== 20160 && (
-            <button
+              aria-pressed={tab === k}
               onClick={() => {
-                windowSize(20160);
-                filter((prev) => ({ ...prev, bucket: "" }));
+                history.replaceState({ organizerTab: k }, "");
+                browse(k);
               }}
             >
-              Search 14 days
+              {k}
             </button>
-          )}
-          {tab === "Requests" && (
-            <button
-              className="show-filters"
-              aria-expanded={advanced}
-              onClick={() => showFilters(!advanced)}
-            >
-              {advanced ? "Hide filters" : "Filters & sort"}
-            </button>
-          )}
-          <button onClick={reset}>Clear filters</button>
+          ))}
         </div>
-        {tab === "Sandboxes" ? (
-          <div className="roster">
-            {visibleBoxes.map((s) => {
-              const group = data.apps.filter((a) => a.sandbox === s);
-              return (
-                <button key={s} onClick={() => drill({ sandbox: s })}>
-                  <strong>{s} ↗</strong>
-                  <span>
-                    {group.length} active {group.length === 1 ? "app" : "apps"}
-                  </span>
-                  <span>
-                    {group
-                      .slice(0, 3)
-                      .map((a) => a.name)
-                      .join(", ")}
-                    {group.length > 3 ? " +" + (group.length - 3) : ""}
-                  </span>
-                </button>
-              );
-            })}
-            {!visibleBoxes.length && <p>No matching sandboxes.</p>}
-          </div>
-        ) : tab === "Apps" ? (
-          <div className="roster">
-            {apps.map((a) => (
+      )}
+      {tab === "Sandboxes" ? (
+        <SandboxInventory token={token} refresh={refresh} drill={drill} />
+      ) : tab === "Connections" ? (
+        <AdminConnections token={token} refresh={refresh} />
+      ) : (
+        <>
+          <div className="tools">
+            {[15, 60, 1440, 2880, 20160].map((n) => (
               <button
-                key={a.client}
-                onClick={() =>
-                  drill({
-                    sandbox: a.sandbox,
-                    client: a.client,
-                    name: a.name,
-                  })
-                }
+                key={n}
+                aria-pressed={minutes === n}
+                onClick={() => {
+                  if (n !== minutes) {
+                    windowSize(n);
+                    filter((prev) => ({ ...prev, bucket: "" }));
+                  }
+                }}
               >
-                <strong>{a.name} ↗</strong>
-                <span>
-                  {a.sandbox} · {modes[a.mode]} · {a.client.slice(0, 6)}
-                </span>
-                <span>
-                  {a.requests} requests · {a.errors} errors
-                </span>
-                <span>Last seen {utc(a.lastAt)} UTC</span>
-                {a.lastSuccess && (
-                  <span>Last success · {steps[a.lastSuccess]}</span>
-                )}
+                {n === 15 ? "15 min" : n === 20160 ? "14 days" : n / 60 + " h"}
               </button>
             ))}
-            {!apps.length && <p>No matching apps.</p>}
+            <small>
+              {paused ? "Paused" : "Updated"} {data.asOf.slice(11, 19)} UTC ·
+              Counting since {utc(data.coverageStart)} UTC
+            </small>
           </div>
-        ) : (
-          <>
+          <Trends {...{ data, metric, choose }} bucket={filters.bucket} />
+          <div className="tools minor-metrics">
+            {(["simulated", "empty", "unattributed", "upstreamErrors"] as const)
+              .filter(
+                (k) =>
+                  !sandbox ||
+                  (k !== "simulated" && (!client || k === "upstreamErrors")),
+              )
+              .map((k) => (
+                <button
+                  key={k}
+                  aria-pressed={metric === k}
+                  onClick={() => choose(k)}
+                >
+                  {metrics[k]} · {t[k]}
+                </button>
+              ))}
+            <small>
+              Other errors · {t.clientErrors} 4xx · {t.serverErrors} 5xx
+            </small>
+          </div>
+          {!sandbox && <History rows={data.history} />}
+          <details className="stages">
+            <summary>Successful requests by access method</summary>
+            <p>
+              Successful requests observed here. Apps may cache discovery or
+              call external services directly.
+            </p>
+            <div className="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Access</th>
+                    {Object.values(steps)
+                      .slice(0, 5)
+                      .map((l) => (
+                        <th key={l}>{l}</th>
+                      ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {Object.entries(modes).map(([key, label]) => (
+                    <tr key={key}>
+                      <th>{label}</th>
+                      {Object.keys(steps)
+                        .slice(0, 5)
+                        .map((op) => {
+                          const stage = data.stages.find(
+                            (s) => s.mode === key && s.operation === op,
+                          );
+                          return (
+                            <td key={op}>
+                              {op === "authorization" && key === "backend" ? (
+                                "—"
+                              ) : (
+                                <button
+                                  disabled={!stage}
+                                  onClick={() =>
+                                    inspect({ mode: key, operation: op })
+                                  }
+                                >
+                                  {stage?.success || 0}
+                                  {stage?.empty
+                                    ? " (" + stage.empty + " empty)"
+                                    : ""}
+                                </button>
+                              )}
+                            </td>
+                          );
+                        })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
+          <section className="explorer">
+            {sandbox && (
+              <div className="scope-note">
+                <strong>Request activity</strong> · Latest 100 requests visible
+                to the {client ? "app developer" : "sandbox operator"} in this
+                period. Charts count all requests in scope.
+              </div>
+            )}
+            <div className="tools lookup">
+              <input
+                type="search"
+                aria-label="Search activity"
+                placeholder={
+                  tab === "Activity"
+                    ? "Request or grant ID, app, sandbox, status, path…"
+                    : "Search by sandbox or app"
+                }
+                value={text}
+                onChange={(e) => search(e.target.value)}
+              />
+              {minutes !== 20160 && (
+                <button
+                  onClick={() => {
+                    windowSize(20160);
+                    filter((prev) => ({ ...prev, bucket: "" }));
+                  }}
+                >
+                  Search 14 days
+                </button>
+              )}
+              {tab === "Activity" && (
+                <button
+                  className="show-filters"
+                  aria-expanded={advanced}
+                  onClick={() => showFilters(!advanced)}
+                >
+                  {advanced ? "Hide filters" : "Filters & sort"}
+                </button>
+              )}
+              <button onClick={reset}>Clear filters</button>
+            </div>
             <div className={"facets" + (advanced ? " expanded" : "")}>
               {!sandbox &&
-                options("sandbox", "Sandbox", list(data.facets.sandboxes))}
+                options(
+                  "sandbox",
+                  "Sandbox",
+                  Object.fromEntries(
+                    data.facets.sandboxes.map((id) => [id, sandboxLabel(id)]),
+                  ),
+                )}
               {!client &&
                 options(
                   "client",
@@ -931,9 +884,9 @@ export function Admin() {
                 Show more requests
               </button>
             )}
-          </>
-        )}
-      </section>
+          </section>
+        </>
+      )}
 
       {scope && (
         <Timeline

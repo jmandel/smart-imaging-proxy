@@ -1596,3 +1596,33 @@ details.workflow-checks {
     grid-template-columns: 1fr;
   }
 }
+
+.organizer .browse { margin-bottom: .85rem; }
+.organizer .browse button:focus-visible { outline-offset: -3px; }
+.organizer .inventory-search { font-size: .9rem; }
+.admin-connections .status-filter { margin-block: .65rem; }
+.admin-connections [data-status="pending"], .admin-connections [data-status="featured"] { color: var(--accent); }
+.admin-connections .connection-base { margin-block: .3rem; font-size: .93rem; }
+.admin-connections .connection-actions { margin-top: .65rem; }
+.admin-connections p { margin-block: .55rem; font-size: .92rem; }
+.admin-connections .publication-help { margin: 0; }
+.inventory article {border:1px solid var(--line);padding:1rem;margin-block:1rem;overflow-wrap:anywhere}
+.inventory .tools {flex-wrap:wrap}
+.inventory .tools input {flex:1 1 24rem;min-width:0}
+.inventory h2 {margin:0 auto 0 0;font-size:1.12rem}
+.inventory h2 code {font-size:.9rem;font-weight:400}
+.inventory h3 {font-size:.95rem;margin:1rem 0 .35rem}
+.inventory summary,.registration-list summary {font-size:.9rem}
+.registration-list>div {display:grid;grid-template-columns: minmax(0,1fr) minmax(0,1fr) minmax(10rem,.75fr);gap:.6rem;padding:.6rem 0;border-top:1px solid var(--line);overflow-wrap:anywhere;font-size:.9rem}
+.registration-list small {display:block;font-size:.83rem}
+.organizer .registration-list button {color:var(--accent);padding:0;margin:0;background:transparent;border:none;text-align:left;white-space:normal;overflow-wrap:anywhere}
+.registration-list details {margin:0}
+.registration-list details[open] {grid-column:1/-1}
+@media(max-width:760px){.registration-list>div{grid-template-columns:1fr;gap:.3rem}}
+.organizer .inventory h2 {border:0;padding:0}
+.inventory .tools h2+strong {margin-right:.75rem;font-size:.9rem}
+.registration-list small {letter-spacing:normal;text-transform:none;color:inherit;font-weight:400;margin:0}
+@media (max-width: 480px) {
+  .admin-connections .connection-actions > :first-child { flex-basis: 100%; }
+  .admin-connections .connection-actions button { flex-grow: 1; }
+}

@@ -1,3 +1,5 @@
+import { links, manage } from "./library";
+import { LibraryLinks } from "./sharing";
 import {
   connections,
   forgetConnection,
@@ -70,6 +72,7 @@ import {
 function Saved() {
   const modal = useRef<HTMLDialogElement>(null);
   const [open, toggle] = useState(false);
+  const [extra, countExtra] = useState(0);
   const [profiles, showProfiles] = useState<Connection[]>([]);
   const [items, set] = useState<Entry[]>([]);
   const [error, fail] = useState(false);
@@ -80,6 +83,7 @@ function Saved() {
     const refresh = () => {
       try {
         set(entries());
+        countExtra(links().length);
         showProfiles(connections());
         show("");
         say("");
@@ -97,16 +101,29 @@ function Saved() {
       window.removeEventListener("saved-error", failed);
     };
   }, []);
-  async function copy(list: Entry[], saved: Connection[] = []) {
-    const text = handoff(list, saved);
+  async function copy(list: Entry[], saved: Connection[] = [], all = false) {
+    const additional = all
+      ? links().map((l) => ({
+          kind: l.kind,
+          name: l.name,
+          privateURL: manage(l),
+        }))
+      : [];
+    const text = additional.length
+      ? JSON.stringify(
+          { ...JSON.parse(handoff(list, saved)), management: additional },
+          null,
+          2,
+        )
+      : handoff(list, saved);
     try {
       await navigator.clipboard.writeText(text);
       show("");
       say(
         "Copied " +
-          (list.length + saved.length) +
+          (list.length + saved.length + additional.length) +
           " setup" +
-          (list.length + saved.length === 1 ? "" : "s") +
+          (list.length + saved.length + additional.length === 1 ? "" : "s") +
           ".",
       );
     } catch {
@@ -123,7 +140,7 @@ function Saved() {
           modal.current?.showModal();
         }}
       >
-        Saved setups {items.length + profiles.length || ""}
+        Saved setups {items.length + profiles.length + extra || ""}
       </button>
       {error && (
         <small role="alert">
@@ -150,7 +167,8 @@ function Saved() {
           Connections and private setup links are saved in this browser profile.
           Anyone using it can open them.
         </p>
-        {open && items.length + profiles.length > 0 && (
+        {open && <LibraryLinks />}
+        {open && items.length + profiles.length + extra > 0 && (
           <>
             <p>
               <strong>Only share with a trusted agent.</strong>{" "}
@@ -163,8 +181,11 @@ function Saved() {
                 </>
               )}
             </p>
-            <button className="primary" onClick={() => copy(items, profiles)}>
-              Copy all for agent ({items.length + profiles.length})
+            <button
+              className="primary"
+              onClick={() => copy(items, profiles, true)}
+            >
+              Copy all for agent ({items.length + profiles.length + extra})
             </button>
             <span role="status">{status}</span>
             {manual && (

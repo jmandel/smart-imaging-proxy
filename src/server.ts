@@ -1,3 +1,4 @@
+import { sharing } from "./sharing";
 import { conformancePage } from "./conformance-page";
 import { timingSafeEqual, createHash } from "node:crypto";
 import { checkDiscovery } from "./check-discovery";
@@ -31,6 +32,8 @@ import {
   openDiagnostics,
   bindDiagnostics,
   operatorActivity,
+  registrationInventory,
+  publicAddress,
   adminActivity,
 } from "./diagnostics";
 import { clinical } from "./clinical";
@@ -270,6 +273,7 @@ export function start(
   )
     throw Error("PUBLIC_ORIGIN must be an HTTPS origin");
   const store = openStore(path);
+  const library = sharing(path);
   const closeDiagnostics = openDiagnostics(path);
   let origin = "";
   const route = async (req: Request): Promise<Response> => {
@@ -277,9 +281,18 @@ export function start(
       p = u.pathname;
     if (u.origin !== origin)
       return error("Use " + origin + " to access this local server.", 421);
-    if (p === "/admin" || p === "/api/admin/activity") {
+    if (
+      p === "/admin" ||
+      p === "/api/admin/activity" ||
+      p === "/api/admin/sandboxes" ||
+      p === "/api/admin/connections"
+    ) {
       if (!adminHash) return error("Not found.", 404);
-      if (req.method !== "GET") return error("Use GET.", 405);
+      if (
+        req.method !== "GET" &&
+        !(p === "/api/admin/connections" && req.method === "POST")
+      )
+        return error("Use GET.", 405);
       if (p === "/admin") return page();
       if (req.headers.has("origin") && req.headers.get("origin") !== origin)
         return error("Use the local console", 403);
@@ -288,10 +301,65 @@ export function start(
         ?.match(/^Bearer (\S+)$/i)?.[1];
       if (!supplied || !timingSafeEqual(hash(supplied), adminHash))
         return error("Organizer access required.", 401);
+      if (p === "/api/admin/connections") return library.route(req, p);
+      if (p === "/api/admin/sandboxes")
+        return json(
+          store.inventory().map(({ id, s, created, builtin }) => {
+            const base = origin + "/s/" + id,
+              c = config(base, s);
+            return {
+              id,
+              created,
+              builtin,
+              name: s.name,
+              enabled: s.enabled,
+              topology: c.topology,
+              externalAuth: !!s.issuer,
+              services: {
+                Authorization: publicAddress(s.issuer || base),
+                "Clinical FHIR": publicAddress(c.patientBase!),
+                "Imaging FHIR": publicAddress(c.imagingBase),
+                ...(c.secondaryBase
+                  ? { "Second imaging service": publicAddress(c.secondaryBase) }
+                  : {}),
+                DICOMweb: s.archive
+                  ? publicAddress(s.archive.base)
+                  : s.imagingBase
+                    ? "Via imaging FHIR"
+                    : "Reference archive",
+              },
+              registrations: s.issuer ? [] : registrationInventory(base),
+            };
+          }),
+        );
       return adminActivity(origin, u.searchParams);
     }
     if (req.method === "OPTIONS") return new Response(null, { status: 204 });
+    if (
+      /^\/api\/(identities|connections)(\/|$)/.test(p) ||
+      p.startsWith("/client/jwks")
+    ) {
+      if (
+        req.method !== "GET" &&
+        req.method !== "HEAD" &&
+        req.headers.has("origin") &&
+        req.headers.get("origin") !== origin
+      )
+        return error("Use the local client.", 403);
+      try {
+        return await library.route(req, p);
+      } catch (e) {
+        if (e instanceof Invalid || e instanceof TypeError)
+          return error("Check the connection fields and server URLs.");
+        throw e;
+      }
+    }
     if (["GET", "HEAD"].includes(req.method)) {
+      if (/^\/c\/[\w-]+$/.test(p)) {
+        const data = await library.route(req, "/api/connections/" + p.slice(3));
+        if (!data.ok) return error("Connection unavailable.", 404);
+        return page(true);
+      }
       if (p === "/icon.svg")
         return new Response(brandIcon, {
           headers: { "Content-Type": "image/svg+xml" },
@@ -413,7 +481,7 @@ export function start(
         );
       }
       const route = p.match(
-        /^\/api\/sandboxes\/([\w-]+)(?:\/(activity|check-archive|check-discovery))?$/,
+        /^\/api\/sandboxes\/([\w-]+)(?:\/(activity|registrations|check-archive|check-discovery))?$/,
       );
       if (!route) return error("Unknown API path.", 404);
       const [, id, action] = route;
@@ -488,6 +556,10 @@ export function start(
           );
         }
       }
+      if (action === "registrations")
+        return req.method === "GET"
+          ? json(current.issuer ? null : registrationInventory(base))
+          : error("Use GET", 405);
       if (action === "activity")
         return req.method === "GET"
           ? operatorActivity(base)
@@ -535,8 +607,8 @@ export function start(
     }
     const base = origin + "/s/" + id;
     const started = performance.now();
-    const anonymous = (response: Response) => {
-      record(base, "", {
+    const logResponse = (response: Response, client = "") => {
+      record(base, client, {
         method: req.method,
         path: suffix,
         status: response.status,
@@ -546,6 +618,7 @@ export function start(
       return response;
     };
     const c = config(base, s);
+    c.clientKeys = library.readKeys;
     if (req.method === "GET") {
       if (!suffix || suffix === "/") return page();
       if (suffix === "/info") return json(details(base, s));
@@ -573,8 +646,8 @@ export function start(
         (endpoint === c.patientBase && s.clinicalBase) ||
         (endpoint === c.imagingBase && s.imagingBase)
       )
-        return anonymous(error("Use the external service.", 404));
-      return anonymous(await metadata(c, s, endpoint));
+        return logResponse(error("Use the external service.", 404));
+      return logResponse(await metadata(c, s, endpoint));
     }
     const isClinical =
       /^\/fhir\/(Patient|DiagnosticReport|RelatedPerson)(\/|$)/.test(suffix);
@@ -591,7 +664,7 @@ export function start(
         (isClinical && s.clinicalBase) ||
         (!isClinical && s.imagingBase)
       )
-        return anonymous(error("Use the advertised endpoint.", 404));
+        return logResponse(error("Use the advertised endpoint.", 404));
       const start = performance.now();
       const target: Config =
         !isClinical && (ris || s.topology === "independent")
@@ -711,10 +784,12 @@ export function start(
         "/register",
         "/.well-known/openid-configuration",
       ].includes(suffix)
-        ? anonymous(response)
+        ? logResponse(response)
         : response;
     }
     const response = await auth(req, c);
+    if (suffix === "/register" && response.status === 201)
+      return logResponse(response, (await response.clone().json()).client_id);
     // Successful user grants, token issuance and cancellations have attributed events in auth().
     if (
       suffix === "/register" ||
@@ -722,7 +797,7 @@ export function start(
       (suffix === "/authorize" && response.status !== 303) ||
       (suffix === "/token" && !response.ok)
     )
-      return anonymous(response);
+      return logResponse(response);
     return response;
   };
   const server: Bun.Server<undefined> = Bun.serve({
@@ -794,6 +869,7 @@ export function start(
     async stop() {
       await server.stop(true);
       closeDiagnostics();
+      library.close();
       store.close();
     },
   };

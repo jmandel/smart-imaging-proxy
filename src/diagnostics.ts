@@ -16,6 +16,7 @@ export type Registration = {
   grant_types: string[];
   token_endpoint_auth_method: string;
   jwks?: { keys: JsonWebKey[] };
+  jwks_uri?: string;
 };
 type Stage = "authorization" | "token" | "search" | "retrieval";
 type Condition = { effect: string; times?: 1 };
@@ -45,6 +46,14 @@ function database(path: string) {
   db.exec(`CREATE TABLE IF NOT EXISTS developer_clients (base TEXT NOT NULL, client TEXT NOT NULL, digest TEXT NOT NULL, registration TEXT NOT NULL, conditions TEXT NOT NULL DEFAULT '{}', expires INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(base,client));
     CREATE TABLE IF NOT EXISTS developer_events (id INTEGER PRIMARY KEY AUTOINCREMENT, base TEXT NOT NULL, client TEXT NOT NULL, at INTEGER NOT NULL, event TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS developer_event_owner ON developer_events(base,client,at);`);
+  const columns = db.query("pragma table_info(developer_clients)").all() as {
+    name: string;
+  }[];
+  for (const column of ["created", "last_seen"])
+    if (!columns.some((c) => c.name === column))
+      db.exec(
+        "alter table developer_clients add column " + column + " integer",
+      );
   db.query("DELETE FROM developer_events WHERE at < ?").run(
     Date.now() - historyMinutes * 60000,
   );
@@ -106,10 +115,63 @@ export function createDiagnostics(
   const secret = randomBytes(32).toString("base64url");
   storage(base)
     .query(
-      "INSERT INTO developer_clients(base,client,digest,registration) VALUES(?,?,?,?)",
+      "INSERT INTO developer_clients(base,client,digest,registration,created) VALUES(?,?,?,?,?)",
     )
-    .run(base, client, digest(secret), JSON.stringify(registration));
+    .run(
+      base,
+      client,
+      digest(secret),
+      JSON.stringify(registration),
+      Date.now(),
+    );
   return secret;
+}
+export function publicAddress(value: string) {
+  try {
+    const u = new URL(value);
+    return u.origin + u.pathname;
+  } catch {
+    return "Unavailable";
+  }
+}
+export function registrationInventory(base: string) {
+  const rows = storage(base)
+    .query(
+      "select client,registration,created,coalesce(last_seen,case when created is null then (select max(at) from developer_events e where e.base=d.base and e.client=d.client) end) as last_seen from developer_clients d where base=? order by created desc",
+    )
+    .all(base) as {
+    client: string;
+    registration: string;
+    created: number | null;
+    last_seen: number | null;
+  }[];
+  return [
+    {
+      ...identity(base, "viewer"),
+      name: "Reference client",
+      builtin: true,
+      created: null,
+      lastSeen: null,
+      redirects: ["/client", "/viewer"].map((p) => new URL(p, base).href),
+      keys: "",
+    },
+    ...rows.map((row) => {
+      const r: Registration = JSON.parse(row.registration);
+      return {
+        ...identity(base, row.client, r),
+        name: r.client_name,
+        builtin: false,
+        created: row.created,
+        lastSeen: row.last_seen,
+        redirects: r.redirect_uris.map(publicAddress),
+        keys: r.jwks_uri
+          ? publicAddress(r.jwks_uri)
+          : r.jwks
+            ? "Inline JWKS"
+            : "",
+      };
+    }),
+  ];
 }
 export function registrations(
   base: string,
@@ -353,6 +415,10 @@ export function record(
       : {}),
   };
   db.transaction(() => {
+    if (row && event.path !== "/register")
+      db.query(
+        "update developer_clients set last_seen=? where base=? and client=?",
+      ).run(now, base, client);
     if (delivery !== "detail") measure(db, base, client, registration, value);
     if (delivery === "metrics") return;
     prune(db);

@@ -229,6 +229,8 @@ const preview = Bun.serve({
       ![
         "/admin",
         "/api/admin/activity",
+        "/api/admin/sandboxes",
+        "/api/admin/connections",
         "/app.js",
         "/style.css",
         "/console.css",

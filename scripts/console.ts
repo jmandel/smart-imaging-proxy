@@ -165,7 +165,7 @@ export async function checkConsole(browser: Browser, origin: string) {
   await page.waitForSelector(".switch button");
   await page.click(".switch button:last-child");
   await page.type("textarea[name=keys]", "malformed");
-  await page.click("form button");
+  await page.click("form button.primary");
   await page.waitForSelector("[role=alert]", { visible: true });
   assert.match(
     await page.$eval("[role=alert]", (el) => el.textContent!),

@@ -19,7 +19,17 @@ import artCards from "./art-cards.json";
 import { save, savedClient, privateLink } from "./saved";
 import { evidenceKey, variants } from "./transfer";
 import { inspectRequest, inspectResponse } from "./inspect";
-import { signingKey, type Algorithm } from "./client-key";
+import type { Algorithm } from "./client-key";
+import {
+  api,
+  owner,
+  identityURL,
+  sharedPath,
+  review,
+  reviewKey,
+  selectedIdentity,
+  setupId,
+} from "./library";
 import {
   discoverImaging,
   authorizedSearches,
@@ -76,7 +86,11 @@ type Credentials = {
   scope: string;
   profileId: string;
   profileName: string;
-  kid?: string;
+  identity: string;
+  sharedId: string;
+  preview: boolean;
+  flow: string;
+  useKeyURL: boolean;
   calls?: Call[];
   discoveryRows?: Row[];
   iss: string;
@@ -97,7 +111,7 @@ export const redirect = location.origin + "/viewer";
 const query = new URLSearchParams(location.search);
 export const demo = location.origin + "/s/demo/fhir";
 const encoder = new TextEncoder(),
-  backend = query.get("mode") === "backend";
+  backend = !!selectedIdentity || query.get("mode") === "backend";
 const b64 = (bytes: ArrayBuffer | Uint8Array) =>
   btoa(String.fromCharCode(...new Uint8Array(bytes)))
     .replaceAll("=", "")
@@ -131,8 +145,9 @@ export const recalled = (
   backend: boolean,
   signed: boolean,
   alg: Algorithm,
+  identity = "shared",
 ) =>
-  localStorage.getItem(registrationKey(iss, backend, signed, alg)) ||
+  localStorage.getItem(registrationKey(iss, backend, signed, alg, identity)) ||
   defaultClient(iss, signed);
 const signed = backend || query.get("mode") === "confidential";
 const profileKey = query.get("connection") || query.get("duplicate");
@@ -169,6 +184,11 @@ const initial = {
   iss,
   backend,
   signed,
+  identity: profile?.identity || selectedIdentity || "shared",
+  sharedId: "",
+  preview: false,
+  tokenEndpoint: "",
+  useKeyURL: profile?.useKeyURL || !!selectedIdentity,
   alg: "RS384" as Algorithm,
   scope: defaultScope(iss, backend),
   calls: [] as Call[],
@@ -286,6 +306,30 @@ function trusted(value: string, what: string) {
   return u.href;
 }
 function logCall(event: Call) {
+  if (
+    credentials &&
+    (credentials.sharedId || credentials.identity !== "shared")
+  ) {
+    const c = credentials;
+    void api(
+      identityURL(c.identity) + "/events",
+      {
+        connection: c.sharedId,
+        flow: c.flow,
+        status: event.status,
+        operation: [
+          "SMART discovery",
+          "Client registration",
+          "Token exchange",
+          "ImagingStudy search",
+          "DICOM retrieval",
+        ].includes(event.operation)
+          ? event.operation
+          : "Other request",
+      },
+      c.preview ? reviewKey(c.sharedId) : owner(c.identity),
+    ).catch(() => {});
+  }
   set((s) => ({ calls: [...s.calls.slice(-99), event] }));
 }
 export function clinicalBase(value: string) {
@@ -420,50 +464,41 @@ async function request(
   fail(uOrigin(u) + " returned " + response.status + ". " + reason);
 }
 const uOrigin = (u: string) => new URL(u).origin;
-export async function registrationMetadata() {
-  const { backend, signed, iss, alg, scope } = get();
+export async function registrationDetails() {
+  const { backend, signed, identity, scope } = get();
+  const ring = signed ? await api(identityURL(identity)) : null;
   return {
-    client_name: "SMART Imaging reference client",
-    grant_types: [backend ? "client_credentials" : "authorization_code"],
-    ...(backend ? {} : { response_types: ["code"], redirect_uris: [redirect] }),
-    token_endpoint_auth_method: signed ? "private_key_jwt" : "none",
-    scope: scope.trim().replace(/\s+/g, " "),
-    ...(signed ? { jwks: (await signingKey(iss, backend, alg)).jwks } : {}),
+    ring,
+    metadata: {
+      client_name: "SMART Imaging reference client",
+      grant_types: [backend ? "client_credentials" : "authorization_code"],
+      ...(backend
+        ? {}
+        : { response_types: ["code"], redirect_uris: [redirect] }),
+      token_endpoint_auth_method: signed ? "private_key_jwt" : "none",
+      scope: scope.trim().replace(/\s+/g, " "),
+      ...(ring ? { jwks: { keys: ring.keys } } : {}),
+    },
   };
 }
-async function assertion(client: string, endpoint: string) {
-  const { alg, iss, backend } = credentials;
-  const { kid, privateKey } = await signingKey(iss, backend, alg);
-  if (credentials.kid && kid !== credentials.kid)
-    fail(
-      "The signing key changed. Register the current public key and try again.",
-    );
-  const now = Math.floor(Date.now() / 1000);
-  const payload = [
-    { alg, kid, typ: "JWT" },
-    {
-      iss: client,
-      sub: client,
-      aud: endpoint,
-      jti: random(),
-      iat: now,
-      exp: now + 240,
-    },
-  ]
-    .map((o) => b64(encoder.encode(JSON.stringify(o))))
-    .join(".");
-  const sig = await crypto.subtle.sign(
-    alg === "RS384"
-      ? { name: "RSASSA-PKCS1-v1_5" }
-      : { name: "ECDSA", hash: alg === "ES384" ? "SHA-384" : "SHA-256" },
-    privateKey,
-    encoder.encode(payload),
-  );
-  return payload + "." + b64(sig);
+export async function registrationMetadata() {
+  const { ring, metadata } = await registrationDetails();
+  return ring && get().useKeyURL
+    ? { ...metadata, jwks: undefined, jwks_uri: location.origin + ring.url }
+    : metadata;
 }
-
+async function assertion(client: string, endpoint: string) {
+  const { identity, alg, sharedId, preview, flow } = credentials;
+  const result = await api(
+    identityURL(identity) + "/sign",
+    { client, endpoint, alg, connection: sharedId, flow },
+    preview ? reviewKey(sharedId) : owner(identity),
+  );
+  return result.assertion as string;
+}
 export function rememberConnection(automatic = false) {
   const current = get();
+  if (current.preview || current.sharedId) return;
   try {
     const iss = clinicalBase(current.iss);
     if (preset(iss)) return;
@@ -523,8 +558,17 @@ async function discover() {
   });
   const iss = clinicalBase(get().iss);
   const backend = get().backend;
+  if (get().signed && get().identity !== "shared") {
+    const r = await api(identityURL(get().identity));
+    set({ alg: r.keys.find((k: any) => r.active.includes(k.kid)).alg });
+  }
   const { signed, alg, scope } = get();
   credentials = {
+    identity: signed ? get().identity : "shared",
+    sharedId: get().sharedId,
+    preview: get().preview,
+    useKeyURL: get().useKeyURL,
+    flow: crypto.randomUUID(),
     profileId: get().profileId,
     profileName: get().profileName,
     iss,
@@ -655,7 +699,6 @@ export async function connect() {
           supported.join(", ") +
           ". Choose a supported signing algorithm under Registration details and register its public key.",
       );
-    credentials.kid = (await signingKey(iss, backend, alg)).kid;
   }
   if (!credentials.client && preset(iss)) await registerClient(config);
   const client = credentials.client;
@@ -708,6 +751,11 @@ async function resume(pending?: string) {
     fail("This sign-in session is missing or expired. Connect again.");
   set({
     iss: credentials.iss,
+    backend: credentials.backend,
+    identity: credentials.identity,
+    sharedId: credentials.sharedId,
+    preview: credentials.preview,
+    useKeyURL: credentials.useKeyURL,
     profileId: credentials.profileId || "",
     profileName: credentials.profileName || "",
     client: credentials.client,
@@ -810,19 +858,25 @@ async function exchange(params: Record<string, string>) {
   );
   token = grant.access_token;
   if (!preset(credentials.iss)) rememberConnection(true);
-  if (credentials.client && credentials.client !== "viewer") {
+  if (
+    !credentials.sharedId &&
+    credentials.client &&
+    credentials.client !== "viewer"
+  ) {
     localStorage.setItem(
       registrationKey(
         credentials.iss,
         credentials.backend,
         credentials.signed,
         credentials.alg,
+        credentials.identity,
       ),
       credentials.client,
     );
   }
   set({
     connected: true,
+    tokenEndpoint: credentials.endpoint,
     reports: [],
     reportStatus: "",
     connectionMode: credentials.backend
@@ -1363,7 +1417,8 @@ function restoreAttempt() {
 if (query.has("code") || query.has("error")) {
   history.replaceState(null, "", "/client");
   void task(resume);
-} else restoreAttempt();
+} else if (!sharedPath && !review && !setupId && !selectedIdentity)
+  restoreAttempt();
 window.addEventListener("pageshow", (e) => {
   if (e.persisted && history.state?.pending) {
     set({ busy: false, authorizing: "" });

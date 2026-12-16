@@ -1,6 +1,8 @@
 import type { Algorithm } from "./client-key";
 
 export type Settings = {
+  identity?: string;
+  useKeyURL?: boolean;
   iss: string;
   client: string;
   signed: boolean;
@@ -20,12 +22,15 @@ export const registrationKey = (
   backend: boolean,
   signed: boolean,
   alg: Algorithm,
+  identity = "shared",
 ) =>
-  "registered-" +
+  (signed ? "signed-" + identity + "-" : "registered-") +
   JSON.stringify([iss.replace(/\/+$/, ""), backend, signed, signed ? alg : ""]);
 // Never serialize the whole viewer state or OAuth transaction.
 function fields(c: Settings): Settings {
   return {
+    identity: c.identity || "shared",
+    useKeyURL: !!c.useKeyURL,
     iss: c.iss.trim().replace(/\/+$/, ""),
     client: c.client.trim(),
     backend: c.backend,
@@ -85,14 +90,19 @@ export function saveConnection(
 }
 export function forgetConnection(c: Connection) {
   localStorage.removeItem(prefix + c.id);
-  const key = registrationKey(c.iss, c.backend, c.signed, c.alg);
+  const key = registrationKey(c.iss, c.backend, c.signed, c.alg, c.identity);
   if (
     localStorage.getItem(key) === c.client &&
     !connections().some(
       (other) =>
         other.client === c.client &&
-        registrationKey(other.iss, other.backend, other.signed, other.alg) ===
-          key,
+        registrationKey(
+          other.iss,
+          other.backend,
+          other.signed,
+          other.alg,
+          other.identity,
+        ) === key,
     )
   )
     localStorage.removeItem(key);

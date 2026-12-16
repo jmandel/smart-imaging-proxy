@@ -80,14 +80,18 @@ try {
   await click("Clear filters");
   await click("48 h");
   await page.waitForSelector(".trace");
-  await page.$eval(".browse", (el) => el.scrollIntoView());
+  await page.evaluate(() => window.scrollTo(0, 0));
   const y = await page.evaluate(() => window.scrollY);
   for (const [label, name] of [
-    ["Sandboxes ·", "demo"],
-    ["Apps ·", "Reference client"],
+    ["Sandboxes", "Sandbox activity"],
+    ["Sandboxes", "Reference client"],
   ]) {
     await click(label);
-    await page.waitForSelector(".roster button");
+    await page.waitForSelector(".inventory article button");
+    assert.equal(
+      await page.$eval(".inventory article h2", (el) => el.textContent?.trim()),
+      "Default reference sandbox · demo",
+    );
     assert.equal(await page.evaluate(() => window.scrollY), y);
     const opened = new Promise<import("puppeteer-core").Page>(
       (resolve, reject) =>
@@ -98,11 +102,13 @@ try {
     await click(name);
     const activity = await opened;
     await activity.waitForSelector(".scoped .trace", { timeout: 6000 });
+    await activity.reload();
+    await activity.waitForSelector(".scoped .trace", { timeout: 6000 });
     assert.ok(!activity.url().includes(key));
     assert.equal(new URL(activity.url()).searchParams.get("sandbox"), "demo");
     assert.equal(
       new URL(activity.url()).searchParams.has("client"),
-      name !== "demo",
+      name !== "Sandbox activity",
     );
     assert.ok(await activity.evaluate(() => !window.opener));
     assert.equal(await activity.$("dialog"), null);
@@ -172,18 +178,40 @@ try {
   await page.waitForSelector(".history");
   await page.click(".history summary");
   assert.ok(await page.$(".history .bars button"));
-  assert.equal(
+  assert.ok(
     await page.evaluate(
       (secret) =>
-        [localStorage, sessionStorage].some((s) =>
-          JSON.stringify(s).includes(secret),
-        ),
+        !JSON.stringify(localStorage).includes(secret) &&
+        JSON.stringify(sessionStorage).includes(secret),
       key,
     ),
-    false,
   );
+  for (const [label, selector] of [
+    ["Sandboxes", ".inventory article"],
+    ["Connections", ".admin-connections"],
+    ["Activity", ".history"],
+  ]) {
+    await click(label);
+    await page.waitForSelector(selector);
+    await page.reload();
+    await page.waitForSelector(selector);
+  }
+  await click("Sign out");
   await page.reload();
   await page.waitForSelector("[name=access]");
+  assert.ok(
+    await page.evaluate(
+      (secret) => !JSON.stringify(sessionStorage).includes(secret),
+      key,
+    ),
+  );
+  await page.goto(base + "/admin#key=invalid");
+  await page.waitForSelector('[role="alert"]');
+  assert.ok(
+    await page.evaluate(
+      () => !JSON.stringify(sessionStorage).includes("invalid"),
+    ),
+  );
   assert.deepEqual(errors, []);
   console.log(
     "Organizer overview, filtered requests, scoped timeline, grant drill-down and mobile layout passed.",

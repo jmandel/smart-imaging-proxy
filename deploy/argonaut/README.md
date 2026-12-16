@@ -46,6 +46,6 @@ Keep both volumes. Changes made on one stack remain there after switching.
 
 ## Organizer access
 
-The deployment reads the optional Secret `imaging-reference-organizer` field `token`. Use a random 32-byte value encoded as hexadecimal. Store the private link outside this checkout with owner-only permissions. Use `https://imaging.argo.run/admin#key=<value>` to open the read-only dashboard. The page removes the fragment and authenticates subsequent API requests with a bearer header. The link grants access across sandboxes.
+The deployment reads the optional Secret `imaging-reference-organizer` field `token`. Use a random 32-byte value encoded as hexadecimal. Store the private link outside this checkout with owner-only permissions. Use `https://imaging.argo.run/admin#key=<value>` to open the organizer dashboard. The page removes the fragment and authenticates subsequent API requests with a bearer header. The validated key stays in session storage across reloads. Sign out in each open dashboard tab to clear it. Organizers can inspect activity and registrations across sandboxes and manage shared connection publication.
 
 Apply a replacement Secret from a private file or standard input to rotate the key. Restart the deployment so the new pod reads the replacement. To disable organizer access, remove the Secret and restart. During a release, changing the image already replaces the pod. Verify an unauthenticated GET of /api/admin/activity returns 401 when enabled or 404 when disabled.

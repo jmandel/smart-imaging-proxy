@@ -1,3 +1,4 @@
+import { urlKeys, verificationKeys } from "./client-jwks";
 import { randomBytes, createHash, randomUUID } from "node:crypto";
 import {
   exportJWK,
@@ -51,6 +52,7 @@ type Client = {
   name: string;
   redirects: string[];
   keys: Map<string, Key>;
+  jwks_uri?: string;
 };
 
 // Registrations reload from SQLite. Pending flows and grants end on restart.
@@ -79,7 +81,10 @@ class Store {
     string,
     { client_id: string; grantId?: string; exp: number }
   >();
-  constructor(base: string) {
+  constructor(
+    base: string,
+    public readKeys?: Config["clientKeys"],
+  ) {
     this.clients.set("viewer", {
       name: "Reference client",
       grant: "authorization_code",
@@ -135,7 +140,7 @@ onClientRevoke((base, client, remove) => {
 async function store(config: Config) {
   let db = stores.get(config.base);
   if (!db) {
-    db = new Store(config.base);
+    db = new Store(config.base, config.clientKeys);
     stores.set(config.base, db);
     const target = db;
     db.ready = (async () => {
@@ -149,6 +154,7 @@ async function store(config: Config) {
         }
         target.clients.set(client, {
           name: r.client_name,
+          jwks_uri: r.jwks_uri,
           redirects: r.redirect_uris,
           keys,
           grant: r.grant_types[0],
@@ -243,7 +249,7 @@ async function register(req: Request, db: Store, base: string) {
       : "Test app";
   const grants = r.grant_types ?? ["authorization_code"];
   const method = r.token_endpoint_auth_method ?? "none";
-  const keys = new Map<string, Key>();
+  let keys = new Map<string, Key>();
   let redirects: string[] = [];
   if (!Array.isArray(grants) || grants.length !== 1)
     return fail("invalid_client_metadata", "Choose a single grant type.");
@@ -266,34 +272,21 @@ async function register(req: Request, db: Store, base: string) {
     ["authorization_code", "client_credentials"].includes(grants[0]) &&
     method === "private_key_jwt"
   ) {
-    const invalid = () =>
-      fail(
-        "invalid_client_metadata",
-        "Provide inline jwks.keys with public ES256, ES384 or RS384 keys and distinct kid values.",
-      );
-    if (
-      !Array.isArray(r.jwks?.keys) ||
-      !r.jwks.keys.length ||
-      r.jwks.keys.length > 8
-    )
-      return invalid();
+    if ("jwks" in r && "jwks_uri" in r)
+      return fail("invalid_client_metadata", "Choose either jwks or jwks_uri.");
     try {
-      for (const jwk of r.jwks.keys as JWK[]) {
-        const alg = signingAlgorithm(jwk);
-        if (
-          jwk.d ||
-          !jwk.kid ||
-          typeof jwk.kid !== "string" ||
-          keys.has(jwk.kid)
-        )
-          return invalid();
-        const key = await importJWK(jwk, alg);
-        if (key instanceof Uint8Array || key.type !== "public")
-          return invalid();
-        keys.set(jwk.kid, { alg, key });
-      }
+      keys =
+        "jwks_uri" in r
+          ? await urlKeys(r.jwks_uri, base, db.readKeys)
+          : await verificationKeys(r.jwks);
     } catch {
-      return invalid();
+      return fail(
+        "invalid_client_metadata",
+        ("jwks_uri" in r
+          ? "Could not load a valid key set. Use a public HTTPS JWKS URL without redirects. "
+          : "") +
+          "Provide 1–8 public ES256, ES384 or RS384 keys with distinct kid values.",
+      );
     }
   } else if (!(grants[0] === "authorization_code" && method === "none"))
     return fail(
@@ -311,6 +304,7 @@ async function register(req: Request, db: Store, base: string) {
     name,
     redirects,
     keys,
+    jwks_uri: method === "private_key_jwt" ? r.jwks_uri : undefined,
     grant: grants[0],
     method,
   });
@@ -320,21 +314,23 @@ async function register(req: Request, db: Store, base: string) {
     grant_types: grants,
     token_endpoint_auth_method: method,
     ...(method === "private_key_jwt"
-      ? {
-          jwks: {
-            keys: r.jwks.keys.map((k: JWK) => ({
-              kty: k.kty,
-              crv: k.crv,
-              x: k.x,
-              y: k.y,
-              n: k.n,
-              e: k.e,
-              alg: k.alg,
-              kid: k.kid,
-              use: k.use,
-            })),
-          },
-        }
+      ? r.jwks_uri
+        ? { jwks_uri: r.jwks_uri }
+        : {
+            jwks: {
+              keys: r.jwks.keys.map((k: JWK) => ({
+                kty: k.kty,
+                crv: k.crv,
+                x: k.x,
+                y: k.y,
+                n: k.n,
+                e: k.e,
+                alg: k.alg,
+                kid: k.kid,
+                use: k.use,
+              })),
+            },
+          }
       : {}),
   });
   return json(
@@ -344,6 +340,9 @@ async function register(req: Request, db: Store, base: string) {
       private_url: base + "#debug=" + debug_key,
       client_name: name,
       client_id_issued_at: now(),
+      ...(method === "private_key_jwt" && r.jwks_uri
+        ? { jwks_uri: r.jwks_uri }
+        : {}),
       grant_types: grants,
       token_endpoint_auth_method: method,
       ...(redirects.length ? { redirect_uris: redirects } : {}),
@@ -698,7 +697,17 @@ async function verifyAssertion(
       const key = await importJWK(matches[0], alg);
       if (key instanceof Uint8Array || key.type !== "public") return null;
       signing = { alg, key };
-    } else signing = db.clients.get(clientId)?.keys.get(kid);
+    } else {
+      const client = db.clients.get(clientId);
+      if (!client) return null;
+      // Re-read on every signed grant, including after a restart or key removal.
+      signing = (
+        client.jwks_uri
+          ? await urlKeys(client.jwks_uri, audience, db.readKeys)
+          : client.keys
+      ).get(kid);
+      if (db.clients.get(clientId) !== client) return null;
+    }
     if (!signing) return null;
     const { payload } = await jwtVerify(jwt, signing.key, {
       algorithms: [signing.alg],
