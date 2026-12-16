@@ -1,3 +1,4 @@
+import { checkConnections, checkDynamic } from "./connections";
 import { checkTheme } from "./theme";
 import { checkConsole } from "./console";
 import puppeteer, { type Page } from "puppeteer-core";
@@ -53,6 +54,8 @@ async function checkPatientChoice(page: Page, origin: string) {
   );
   await page.goto(origin + "/client?patient=sam-example");
   await page.waitForSelector("#connect:enabled", { timeout: 8000 });
+  await page.waitForSelector(".viewer-start .preview svg");
+  assert.equal(await page.$(".preview :is(button, a, h2, p)"), null);
   await page.click("#additional > summary");
   await page.waitForSelector(".scope-list", { visible: true });
   assert.ok(
@@ -93,6 +96,31 @@ async function checkPatientChoice(page: Page, origin: string) {
   );
 }
 
+async function checkReport(page: Page, total: number) {
+  const panel = ".workflow-checks";
+  assert.equal(await page.$(panel + "[open]"), null);
+  const before = await page.$$(".call");
+  await page.click(panel + " summary");
+  await page.waitForSelector(panel + " input");
+  await page.type(panel + " input", String(total + 1));
+  await page.waitForSelector(panel + " .attention");
+  assert.equal((await page.$$(".call")).length, before.length);
+  await page.focus(panel + " input");
+  await page.keyboard.press("Backspace");
+  await page.type(panel + " input", String(total));
+  await page.click(panel + " .row button");
+  await page.waitForFunction(
+    (n) =>
+      document
+        .querySelector(".check-report")
+        ?.textContent?.includes("match FHIR for " + n + " of " + n),
+    {},
+    total,
+  );
+  assert.equal(await page.$(".check-report .attention"), null);
+  assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+  await page.click(panel + " summary");
+}
 async function smoke(page: Page, origin: string, id: string, mode: string) {
   const guardian = mode === "guardian";
   const phone = id === "demo" && mode === "patient";
@@ -140,11 +168,13 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
     }
     await page.click(choice);
   }
+  await page.waitForSelector('.inspector-link[href="#requests"]');
   await rendered(page);
   assert.ok(
     await page.evaluate(() => document.body.scrollWidth <= innerWidth),
     "viewer horizontal overflow",
   );
+
   if (process.env.SNAPSHOTS && id === "demo")
     await page.screenshot({
       path: `/tmp/ref-view-${mode}.png`,
@@ -251,6 +281,23 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
     await retrieved;
     await rendered(page);
   }
+  if (!hosted && phone) {
+    await page.waitForSelector("#edit-connection:enabled");
+    assert.match(
+      (await page.$eval(
+        ".connection-steps [aria-current]",
+        (e) => e.textContent,
+      ))!,
+      /Connected/,
+    );
+    await page.click("#edit-connection");
+    await page.type("#client", "draft");
+    await page.click("#cancel-edit");
+    await page.click("#edit-connection");
+    assert.equal(await page.$eval("input#client", (el) => el.value), "viewer");
+    await page.click("#cancel-edit");
+  }
+  if (!hosted) await checkReport(page, guardian ? 1 : 4);
   assert.deepEqual(errors, []);
   console.log(id, mode, "studies=" + studies.length, "image rendered");
 }
@@ -268,6 +315,11 @@ try {
     await checkTheme(browser, server.url.origin);
     const patientContext = await browser.createBrowserContext();
     try {
+      if (!hosted)
+        await checkConnections(
+          await patientContext.newPage(),
+          server.url.origin,
+        );
       await checkPatientChoice(
         await patientContext.newPage(),
         server.url.origin,
@@ -279,6 +331,16 @@ try {
     if (!hosted) {
       const other = start(0, ":memory:");
       try {
+        const registrationContext = await browser.createBrowserContext();
+        try {
+          await checkDynamic(
+            await registrationContext.newPage(),
+            server.url.origin,
+            other.url.origin,
+          );
+        } finally {
+          await registrationContext.close();
+        }
         const base = other.url.origin + "/s/demo";
         for (const mode of ["patient", "confidential", "backend"]) {
           const page = await browser.newPage();
@@ -292,6 +354,8 @@ try {
               patient: "sam-example",
             });
           await page.goto(url);
+          await page.waitForSelector("#additional summary");
+          await page.click("#additional summary");
           await page.waitForSelector("#additional pre");
           const metadata = JSON.parse(
             await page.$eval("#additional pre", (e) => e.textContent!),
@@ -318,6 +382,29 @@ try {
               await page.click('button[data-patient="sam-example"]');
             }
             await rendered(page);
+            if (!run) await checkReport(page, 4);
+            if (mode === "backend" && run === 1) {
+              const consolePage = await browser.newPage();
+              await consolePage.setViewport({ width: 360, height: 820 });
+              await consolePage.goto(base + "#debug=" + reg.debug_key);
+              await consolePage.waitForSelector(".workflow-checks summary");
+              assert.equal(await consolePage.$(".workflow-checks[open]"), null);
+              await consolePage.click(".workflow-checks summary");
+              await consolePage.waitForSelector(".check-report");
+              assert.match(
+                await consolePage.$eval(".check-report", (e) => e.textContent!),
+                /signed client assertion/,
+              );
+              await consolePage.select(".workflow-checks select", "pages");
+              await consolePage.click(".workflow-checks > button");
+              await consolePage.waitForSelector(".controls .active");
+              assert.ok(
+                await consolePage.evaluate(
+                  () => document.body.scrollWidth <= innerWidth,
+                ),
+              );
+              await consolePage.close();
+            }
             const ids = await page.$$eval(".call code", (nodes) =>
               nodes
                 .map((n) => n.textContent!)

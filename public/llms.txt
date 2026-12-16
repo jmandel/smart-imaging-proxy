@@ -8,6 +8,7 @@
 - [Connect your app]($ORIGIN/guides/client.txt). Use dynamic registration for public, confidential or backend clients, choose a sample account for user authorization, obtain a token, find studies and retrieve a DICOM file. Covers public and confidential apps and Backend Services.
 - [Test a complete server]($ORIGIN/guides/browser.txt). Configure the reference client with your clinical FHIR base, callback and public keys.
 - [Supply part of a sandbox]($ORIGIN/guides/services.txt). Connect an issuer, clinical FHIR server, imaging FHIR server or archive. Get and check the configuration to publish.
+- [Check an app or sandbox]($ORIGIN/guides/checks.txt). Read a plain-language report for one grant or compare sample DICOM files with FHIR.
 - [Inspect requests or simulate failures]($ORIGIN/guides/debug.txt). Use one registration’s activity, error settings and recovery controls.
 - [Create or reopen a setup]($ORIGIN/guides/setups.txt). Manage a sandbox over HTTP or exchange private links with Saved setups in the browser.
 

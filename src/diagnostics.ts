@@ -1,3 +1,4 @@
+import { appReport, reportText, exercises, type Exercise } from "./checks";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   identity,
@@ -171,6 +172,11 @@ const trustedNotes = new Set([
 ]);
 // Only fixed vocabulary may reach storage; arbitrary upstream messages are never retained.
 const trustedChecks = new Set([
+  "Absolute patient URL",
+  "Local patient reference",
+  "Missing or repeated patient",
+  "Followed next link",
+  "Next page available",
   "Clinical access token validated",
   "Active token · expected issuer and audience",
   "Backend grant · approved service",
@@ -422,6 +428,27 @@ export async function diagnostics(
         base,
         row.client,
       );
+    const history = events(db, base, row.client);
+    const query = new URL(req.url).searchParams;
+    const scenario = query.get("report");
+    if (req.method === "GET" && scenario !== null) {
+      if (!Object.hasOwn(exercises, scenario))
+        return json({ error: "unknown_scenario" }, 400);
+      const grantId =
+        query.get("grantId") ?? history.findLast((e) => e.grantId)?.grantId;
+      const rows = history.filter((e) => grantId && e.grantId === grantId);
+      if (!rows.length)
+        return json({
+          grantId: null,
+          report: "No matching grant in recent activity.",
+        });
+      const { title, findings } = appReport(
+        rows,
+        new URL(base).pathname.split("/")[2],
+        scenario as Exercise,
+      );
+      return json({ grantId, report: reportText(title, findings) });
+    }
     return json({
       client_id: row.client,
       registration: JSON.parse(row.registration),
@@ -431,7 +458,7 @@ export async function diagnostics(
             expiresAt: new Date(row.expires).toISOString(),
           }
         : { conditions: {} }),
-      events: events(db, base, row.client),
+      events: history,
     });
   }
   if (path === "revoke-all" && req.method === "POST") {

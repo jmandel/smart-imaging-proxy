@@ -1,3 +1,6 @@
+import { connections, method } from "./connections";
+import { CheckReport } from "./check-report";
+import type { Finding } from "../src/checks";
 import { activityURL } from "./saved";
 import { Footer } from "./footer";
 import { Edition, SlicePrint } from "./art";
@@ -7,11 +10,17 @@ import { createRoot } from "react-dom/client";
 import { useState, useEffect, useRef } from "react";
 import {
   useViewer,
+  verifySamples,
   set,
   recalled,
   demo,
   preset,
   defaultScope,
+  rememberConnection,
+  checkSetup,
+  clinicalBase,
+  startWithPicker,
+  switchServer,
   registerOnly,
   registrationMetadata,
   redirect,
@@ -71,10 +80,6 @@ function Setup() {
   const keys = metadata?.jwks && JSON.stringify(metadata.jwks, null, 2);
   return (
     <section className="setupdetail">
-      <p>
-        Already registered? Use the client ID above. Otherwise register with the
-        sandbox operator or use the advertised registration endpoint.
-      </p>
       <label>
         Requested scopes
         <textarea
@@ -204,18 +209,6 @@ function Setup() {
           <Copy value={JSON.stringify(metadata, null, 2)} label="Copy JSON" />
         </details>
       )}
-      <button
-        type="button"
-        disabled={busy || !metadata || !scope.trim()}
-        id="register"
-        onClick={() => task(registerOnly)}
-      >
-        Register dynamically
-      </button>
-      <p>
-        The client reads SMART discovery and sends the registration JSON if the
-        server offers registration. Check the returned ID before connecting.
-      </p>
       <details>
         <summary>Use a specific imaging server</summary>
         <label>
@@ -236,12 +229,105 @@ function Setup() {
           </a>
         </p>
       </details>
+      <p>
+        If a request goes to a different origin, confirm the destination for
+        this connection.{" "}
+        <a target="_blank" rel="noreferrer" href={spec + "app-token-handling"}>
+          Spec · How tokens cross servers ↗
+        </a>
+      </p>
     </section>
   );
 }
+function ServerPicker({
+  cancel,
+  choose,
+}: {
+  cancel: () => void;
+  choose: (base: string) => void;
+}) {
+  const iss = useViewer((s) => s.iss);
+  const [base, edit] = useState(preset(iss) ? "" : iss);
+  const [problem, fail] = useState("");
+  const [saved] = useState(() => {
+    try {
+      return connections();
+    } catch {
+      return [];
+    }
+  });
+  return (
+    <div className="server-picker">
+      <div className="row client-target">
+        <h2>Choose a server</h2>
+        <button type="button" onClick={cancel}>
+          Cancel
+        </button>
+      </div>
+      <button
+        type="button"
+        className="server-choice"
+        onClick={() => choose(demo)}
+      >
+        Reference sandbox<span>Built-in sample patients</span>
+      </button>
+      {saved.length > 0 && (
+        <>
+          <b>Saved connections</b>
+          {saved.map((c) => (
+            <a
+              className="server-choice"
+              href={"/client?connection=" + c.id}
+              key={c.id}
+            >
+              {c.name}
+              <span>
+                {method(c)} · {c.iss}
+              </span>
+            </a>
+          ))}
+        </>
+      )}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          try {
+            choose(clinicalBase(base.trim()));
+          } catch {
+            fail(
+              "Enter an HTTPS or loopback FHIR base without credentials, a query or a fragment.",
+            );
+          }
+        }}
+      >
+        <label>
+          Clinical FHIR base URL
+          <input
+            autoFocus
+            required
+            type="url"
+            id="iss"
+            placeholder="https://ehr.example.org/fhir"
+            spellCheck={false}
+            value={base}
+            onChange={(e) => {
+              edit(e.target.value);
+              fail("");
+            }}
+          />
+        </label>
+        {problem && <p role="alert">{problem}</p>}
+        <button className="primary" id="choose-server">
+          Continue to client setup →
+        </button>
+      </form>
+    </div>
+  );
+}
+
 function Connection() {
   const {
-    expanded,
+    scope,
     iss,
     backend,
     signed,
@@ -251,15 +337,34 @@ function Connection() {
     independentPatient,
     busy,
     connected,
+    connectionMode,
+    override,
     debugLink,
     error,
   } = useViewer();
-  const [configuring, configure] = useState(!preset(iss) && !client);
+  const { profileName, profileId, saveStatus } = useViewer();
+  const [configuring, configure] = useState(false);
+  const [picking, pick] = useState(startWithPicker);
+  const [editing, edit] = useState<(() => void) | null>(null);
+  useEffect(() => {
+    if (!connected) edit(null);
+  }, [connected]);
+  const [dynamic, dyn] = useState(false);
   const builtIn = preset(iss);
   const changeBase = (value: string) => {
+    pick(false);
+    if (value === iss) return;
+    switchServer();
+    dyn(false);
     const local = preset(value);
     set({
       iss: value,
+      saveStatus: "",
+      profileName: "",
+      profileId: "",
+      backend,
+      signed,
+      alg,
       client: recalled(value, backend, signed, alg),
       scope: defaultScope(value, backend),
       override: "",
@@ -269,203 +374,356 @@ function Connection() {
         local && /\/(independent|mixed)\//.test(value) ? "ris-987" : "",
       error: "",
     });
-    configure(!local);
+    configure(false);
   };
+  const step = picking ? 0 : connected && !editing ? 2 : 1;
   return (
-    <details
+    <section
       className="card connection"
       id="connection"
-      open={expanded}
-      onToggle={(e) => set({ expanded: e.currentTarget.open })}
+      aria-label="Server connection"
     >
-      <summary>
-        {connected ? "Connection settings" : "Connect to a sandbox"}
-      </summary>
-      <form
-        id="form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          task(connect);
-        }}
-      >
+      <ol className="connection-steps" aria-label="Connection progress">
+        {["Server", "Client setup", connected ? "Connected" : "Connect"].map(
+          (label, i) => (
+            <li
+              key={i}
+              aria-current={i === step ? "step" : undefined}
+              className={i < step ? "complete" : ""}
+            >
+              <span aria-hidden="true">{i < step ? "✓" : i + 1}</span>
+              {label}
+            </li>
+          ),
+        )}
+      </ol>
+      {step === 2 ? (
         <div className="row client-target">
-          <b>{builtIn ? "Reference sandbox" : "Your sandbox"}</b>
+          <div>
+            <b>
+              {profileName ||
+                (builtIn ? "Reference sandbox" : "External server")}{" "}
+              · {connectionMode}
+            </b>
+            <code className="selected-server">{iss}</code>
+          </div>
           <button
             type="button"
+            id="edit-connection"
             disabled={busy}
             onClick={() => {
-              changeBase(builtIn ? "" : demo);
-              document.querySelector<HTMLInputElement>("#iss")?.focus();
+              const snapshot = {
+                iss,
+                profileName,
+                profileId,
+                saveStatus,
+                client,
+                signed,
+                alg,
+                scope,
+                backend,
+                patient,
+                independentPatient,
+                override,
+                debugLink,
+              };
+              edit(() => () => set(snapshot));
             }}
           >
-            {builtIn ? "Use another server" : "Use shared sandbox"}
+            Edit connection
           </button>
         </div>
-        <label>
-          Clinical FHIR base URL
-          <input
-            id="iss"
-            type="url"
-            required
-            spellCheck={false}
-            value={iss}
-            placeholder="https://ehr.example.org/fhir"
-            disabled={busy}
-            onChange={(e) => changeBase(e.target.value)}
-          />
-        </label>
-        <label>
-          Access method
-          <select
-            id="mode"
-            value={backend ? "backend" : signed ? "confidential" : "patient"}
-            disabled={busy}
-            onChange={(e) => {
-              const b = e.target.value === "backend",
-                s = e.target.value !== "patient";
-              set({
-                backend: b,
-                signed: s,
-                client: recalled(iss, b, s, alg),
-                scope: defaultScope(iss, b),
-                error: "",
-                debugLink: "",
-              });
-              configure(!builtIn);
-            }}
-          >
-            <option value="patient">Public app</option>
-            <option value="confidential">Confidential app</option>
-            <option value="backend">Backend Services</option>
-          </select>
-        </label>
-        <p className="mode-note">
-          {backend
-            ? "Use client credentials with a signed token request. No sign-in is needed."
-            : signed
-              ? "Use the authorization code flow with PKCE. The app signs the token request with its private key."
-              : "Use the authorization code flow with PKCE. No signing key is needed."}
-        </p>
-        {backend &&
-          (iss === demo ? (
-            <label>
-              Sample patient
-              <select
-                value={patient}
-                onChange={(e) => set({ patient: e.target.value })}
+      ) : picking ? (
+        <ServerPicker cancel={() => pick(false)} choose={changeBase} />
+      ) : (
+        <form
+          id="form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!dynamic && (builtIn || client.trim())) task(connect);
+          }}
+        >
+          <div className="row client-target">
+            <h2>{editing ? "Edit connection" : "Connect to a server"}</h2>
+            {editing && (
+              <button
+                type="button"
+                id="cancel-edit"
+                onClick={() => {
+                  editing();
+                  edit(null);
+                  dyn(false);
+                  configure(false);
+                }}
               >
-                <option value="sam-example">
-                  Sam · CT, MRI and chest X-rays
-                </option>
-                <option value="art-example">
-                  Art · Geometric test patterns
-                </option>
-              </select>
-            </label>
-          ) : builtIn ? (
-            <p className="mode-note">Using Sam’s approved sample records.</p>
-          ) : (
-            <>
+                Cancel
+              </button>
+            )}
+          </div>
+          <div className="server-summary">
+            <div>
+              <b>
+                {builtIn
+                  ? "Reference sandbox"
+                  : profileName || "External server"}
+              </b>
+              <code>{iss}</code>
+            </div>
+            <button
+              type="button"
+              id="change-server"
+              disabled={busy}
+              onClick={() => pick(true)}
+            >
+              Change server
+            </button>
+          </div>
+          <label>
+            Access method
+            <select
+              id="mode"
+              value={backend ? "backend" : signed ? "confidential" : "patient"}
+              disabled={busy}
+              onChange={(e) => {
+                const b = e.target.value === "backend",
+                  s = e.target.value !== "patient";
+                set({
+                  backend: b,
+                  profileId: "",
+                  profileName: "",
+                  saveStatus: "",
+                  signed: s,
+                  client: recalled(iss, b, s, alg),
+                  scope: defaultScope(iss, b),
+                  error: "",
+                  debugLink: "",
+                });
+                configure(false);
+                dyn(false);
+              }}
+            >
+              <option value="patient">Public app</option>
+              <option value="confidential">Confidential app</option>
+              <option value="backend">Backend Services</option>
+            </select>
+          </label>
+          <p className="mode-note">
+            {backend
+              ? "Use client credentials with a signed token request. No sign-in is needed."
+              : signed
+                ? "Use the authorization code flow with PKCE. The app signs the token request with its private key."
+                : "Use the authorization code flow with PKCE. No signing key is needed."}
+          </p>
+          {backend &&
+            (iss === demo ? (
               <label>
-                Approved patient ID
-                <input
-                  required
-                  id="patient"
-                  disabled={busy}
+                Sample patient
+                <select
                   value={patient}
                   onChange={(e) => set({ patient: e.target.value })}
-                />
+                >
+                  <option value="sam-example">
+                    Sam · CT, MRI and chest X-rays
+                  </option>
+                  <option value="art-example">
+                    Art · Geometric test patterns
+                  </option>
+                </select>
               </label>
-              <details>
+            ) : builtIn ? (
+              <p className="mode-note">Using Sam’s approved sample records.</p>
+            ) : (
+              <>
+                <label>
+                  Approved patient ID
+                  <input
+                    required
+                    id="patient"
+                    disabled={busy}
+                    value={patient}
+                    onChange={(e) => set({ patient: e.target.value })}
+                  />
+                </label>
+                <details>
+                  <summary>
+                    Does the imaging service assign its own patient ID?
+                  </summary>
+                  <label>
+                    Imaging patient ID
+                    <input
+                      id="independentPatient"
+                      disabled={busy}
+                      value={independentPatient}
+                      onChange={(e) =>
+                        set({ independentPatient: e.target.value })
+                      }
+                    />
+                  </label>
+                  <a
+                    target="_blank"
+                    rel="noreferrer"
+                    href={ig + "specification.html#patient-references"}
+                  >
+                    Spec · Patient references ↗
+                  </a>
+                </details>
+              </>
+            ))}
+          {!builtIn && (
+            <div
+              className="registration-choice"
+              role="group"
+              aria-label="Client registration"
+            >
+              <button
+                type="button"
+                disabled={busy}
+                aria-pressed={!dynamic}
+                onClick={() => dyn(false)}
+              >
+                Enter client ID
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                aria-pressed={dynamic}
+                onClick={() => dyn(true)}
+              >
+                Dynamic registration
+              </button>
+            </div>
+          )}
+          {!dynamic && (
+            <label>
+              Client ID
+              <input
+                id="client"
+                required={!builtIn}
+                disabled={busy}
+                spellCheck={false}
+                placeholder={
+                  builtIn
+                    ? "Use the sandbox’s dynamic registration"
+                    : "Assigned by the authorization server"
+                }
+                value={client}
+                onChange={(e) => set({ client: e.target.value, debugLink: "" })}
+              />
+            </label>
+          )}
+          {!builtIn && !dynamic && !client && (
+            <p className="mode-note">
+              Need an ID? Give the server operator the registration details
+              below.
+            </p>
+          )}
+          {dynamic && (
+            <p className="mode-note">
+              Requires a registration endpoint in SMART discovery. You’ll review
+              the assigned client ID before connecting.
+            </p>
+          )}
+          <details
+            id="additional"
+            open={configuring}
+            onToggle={(e) => configure(e.currentTarget.open)}
+          >
+            <summary>
+              Registration details{!backend && " · redirect URI"}
+              {signed && " · public key"} · scopes
+            </summary>
+            {configuring && <Setup />}
+          </details>
+
+          {dynamic ? (
+            <button
+              type="button"
+              id="register"
+              className="primary"
+              disabled={busy || !scope.trim()}
+              onClick={() =>
+                task(async () => {
+                  await registerOnly();
+                  dyn(false);
+                  configure(false);
+                })
+              }
+            >
+              {busy ? "Registering…" : "Register client dynamically"}
+            </button>
+          ) : (
+            <button
+              className="primary"
+              id="connect"
+              disabled={busy || (!builtIn && !client.trim())}
+            >
+              {busy
+                ? "Working…"
+                : !builtIn || client.trim()
+                  ? "Connect"
+                  : "Register dynamically and connect"}
+            </button>
+          )}
+          {debugLink && (
+            <a href={activityURL(debugLink)} target="_blank" rel="noreferrer">
+              Open private activity and test conditions ↗
+            </a>
+          )}
+          <div className="client-tools">
+            <button
+              type="button"
+              id="check-setup"
+              disabled={busy || !iss.trim()}
+              onClick={() => task(checkSetup)}
+            >
+              Check discovery only
+            </button>
+            {!builtIn && (
+              <details
+                className="save-connection"
+                key={profileId}
+                open={!!profileName && !profileId}
+              >
                 <summary>
-                  Does the imaging service assign its own patient ID?
+                  {profileId ? "Edit saved connection" : "Save connection"}
                 </summary>
                 <label>
-                  Imaging patient ID
+                  Connection name
                   <input
-                    id="independentPatient"
+                    value={profileName}
                     disabled={busy}
-                    value={independentPatient}
+                    placeholder="Defaults to server name"
                     onChange={(e) =>
-                      set({ independentPatient: e.target.value })
+                      set({ profileName: e.target.value, saveStatus: "" })
                     }
                   />
                 </label>
-                <a
-                  target="_blank"
-                  rel="noreferrer"
-                  href={ig + "specification.html#patient-references"}
+                <button
+                  type="button"
+                  disabled={busy || !iss.trim()}
+                  onClick={() => rememberConnection()}
                 >
-                  Spec · Patient references ↗
-                </a>
+                  {profileId ? "Update connection" : "Save in this browser"}
+                </button>
+                <p className="hint">
+                  This browser saves connections after registration or
+                  authorization. Reopen them from Change server.
+                </p>
               </details>
-            </>
-          ))}
-        <label>
-          Client ID
-          <input
-            id="client"
-            disabled={busy}
-            spellCheck={false}
-            placeholder="Enter your ID or register below"
-            value={client}
-            onChange={(e) => set({ client: e.target.value, debugLink: "" })}
-          />
-        </label>
-        {builtIn && !signed && client === "viewer" && (
-          <p className="mode-note">
-            Already registered. Choose a sample account when you connect. The
-            client searches for the patient in the authorization grant.
-          </p>
-        )}
-        {debugLink && (
-          <a href={activityURL(debugLink)} target="_blank" rel="noreferrer">
-            Open private activity and test conditions ↗
-          </a>
-        )}
-        <button className="primary" id="connect" disabled={busy}>
-          {busy
-            ? "Working…"
-            : client.trim()
-              ? "Connect"
-              : "Register and connect"}
-        </button>
-        <details
-          id="additional"
-          open={configuring}
-          onToggle={(e) => configure(e.currentTarget.open)}
-        >
-          <summary>
-            Client setup ·{" "}
-            {backend
-              ? "public key and scopes"
-              : signed
-                ? "redirect URI, public key and scopes"
-                : "redirect URI and scopes"}
-          </summary>
-          {configuring && <Setup />}
-        </details>
-        <p className="mode-note">
-          If a request goes to another service, confirm where the client will
-          send it. This check applies to this connection.{" "}
-          <a
-            href={spec + "app-token-handling"}
-            target="_blank"
-            rel="noreferrer"
-          >
-            Spec · How tokens cross servers ↗
-          </a>
-        </p>
-        {error && <a href="#error">See connection error ↓</a>}
-      </form>
-    </details>
+            )}
+            {saveStatus && <span role="status">{saveStatus}</span>}
+          </div>
+          {error && <a href="#error">See connection error ↓</a>}
+        </form>
+      )}
+    </section>
   );
 }
 function Calls() {
   const { calls, debugLink } = useViewer();
   if (!calls.length) return null;
   return (
-    <section className="card calls">
+    <section className="card calls" id="requests">
       <h2>API requests</h2>
       <p>
         Expand a request to inspect what the app sent and received. Match its ID
@@ -899,7 +1157,262 @@ function Images() {
     </section>
   );
 }
+function SandboxChecks() {
+  const [opened, toggle] = useState(false);
+  return (
+    <details className="workflow-checks" onToggle={() => toggle(true)}>
+      <summary>View client-generated server conformance report</summary>
+      {opened && <SandboxReport />}
+    </details>
+  );
+}
+function SandboxReport() {
+  const [expected, expect] = useState("");
+  const {
+    calls,
+    connected,
+    connectionMode,
+    preflight,
+    discoveryIssue,
+    interrupted,
+    usedOverride,
+    inventory,
+    searchComplete,
+    studies,
+    reports,
+    reportStatus,
+    samples,
+    parts,
+    busy,
+    error,
+    steps,
+  } = useViewer();
+  const findings: Finding[] = [];
+  const discovery = calls.find((c) => c.operation === "SMART discovery");
+  if (discovery || discoveryIssue)
+    findings.push({
+      title: "Discovery",
+      detail:
+        (error && discoveryIssue) ||
+        (usedOverride
+          ? "Manual imaging address used. Discovery of that service remains untested."
+          : steps[0]?.active
+            ? "Could not complete discovery. Check SMART configuration and advertised imaging services."
+            : "Read the SMART configuration and located imaging services."),
+      requestId: discovery?.requestId,
+      review: !!steps[0]?.active,
+    });
+  const registration = calls.find((c) => c.operation === "Client registration");
+  if (registration && registration.status === 201)
+    findings.push({
+      title: "Registration",
+      detail: "The registration endpoint returned HTTP 201.",
+      requestId: registration.requestId,
+    });
+  if (preflight)
+    findings.push({
+      title: "Discovery only",
+      detail:
+        "No registration, sign-in, study search or retrieval was attempted.",
+    });
+  if (interrupted)
+    findings.push({
+      title: "Authorization",
+      detail:
+        "No authorization code received. Token exchange, search and retrieval remain untested.",
+    });
+  if (connected)
+    findings.push({
+      title: "Access",
+      detail:
+        connectionMode + " · received a token with an imaging search grant.",
+      requestId: calls.find((c) => c.operation === "Token exchange")?.requestId,
+    });
+  findings.push(...inventory);
+  if (inventory.length && !searchComplete && !busy)
+    findings.push({
+      title: "Search",
+      detail: "Search is incomplete. The total is unknown.",
+      review: true,
+    });
+  if (searchComplete && expected !== "") {
+    const matches = Number(expected) === studies.length;
+    findings.push({
+      title: "Study count",
+      detail:
+        "Expected " +
+        Number(expected) +
+        " and found " +
+        studies.length +
+        " across authorized servers.",
+      review: !matches,
+    });
+  }
+  if (searchComplete && !studies.length)
+    findings.push({
+      title: "Retrieval",
+      detail:
+        "No matches. Use a patient with studies to check image retrieval.",
+    });
+  if (studies.length) {
+    const absent = studies.filter((s) => !s.uid).length;
+    const unreachable = studies.filter(
+      (s) =>
+        !s.endpoint(s.resource) &&
+        !(
+          s.resource.series?.length &&
+          s.resource.series.every((r) => s.endpoint(r))
+        ),
+    ).length;
+    findings.push({
+      title: "Study links",
+      detail:
+        absent || unreachable
+          ? [
+              absent
+                ? absent + " missing a study UID. Check urn:dicom:uid."
+                : "",
+              unreachable
+                ? unreachable +
+                  " without a usable study or series address. Check included or contained WADO-RS Endpoints."
+                : "",
+            ].join(" ")
+          : "Found study UIDs and WADO-RS addresses for all " +
+            studies.length +
+            " results.",
+      review: !!(absent || unreachable),
+    });
+  }
+  if (parts.length)
+    findings.push({
+      title: "Current preview",
+      detail:
+        "Retrieved " +
+        parts.length +
+        (parts.length === 1 ? " DICOM object." : " DICOM objects."),
+    });
+  if (reportStatus)
+    findings.push({
+      title: "Clinical reports",
+      detail:
+        "Could not load the optional reports. Check DiagnosticReport permissions.",
+      review: true,
+    });
+  const refs = reports
+    .flatMap((r) => (Array.isArray(r.imagingStudy) ? r.imagingStudy : []))
+    .filter(
+      (r) =>
+        r?.identifier?.system === "urn:dicom:uid" &&
+        typeof r.identifier.value === "string",
+    );
+  if (searchComplete && refs.length) {
+    const matched = refs.filter((r) =>
+      studies.some(
+        (s) => s.uid && s.uid === r.identifier?.value?.replace(/^urn:oid:/, ""),
+      ),
+    ).length;
+    findings.push({
+      title: "Clinical reports",
+      detail:
+        matched +
+        " of " +
+        refs.length +
+        " report references match visible study UIDs." +
+        (matched < refs.length
+          ? " Release policies can limit visibility."
+          : ""),
+      review: matched < refs.length,
+    });
+  }
+  for (const c of calls
+    .filter((c) => c.status >= 400 || !c.status || c.status === 206)
+    .slice(-5)) {
+    const hint =
+      (
+        {
+          401: "Check registration and token validity.",
+          403: "Check patient binding and granted permissions.",
+          406: "Check the requested transfer syntax.",
+          206: "Partial response. Confirm whether all expected images were returned.",
+          503: "Service unavailable. Check later attempts.",
+        } as Record<number, string>
+      )[c.status] || "Inspect this step in API requests.";
+    findings.push({
+      title: c.operation,
+      detail: (c.status ? "HTTP " + c.status : "No response") + " · " + hint,
+      review: true,
+      requestId: c.requestId,
+    });
+  }
+  if (error && !interrupted && !discoveryIssue)
+    findings.push({
+      title: "Workflow stopped",
+      detail:
+        [
+          "Check SMART discovery for a token endpoint and an advertised imaging service.",
+          "Check client registration, permissions and the patient binding for each authorized imaging server.",
+          "Check the ImagingStudy search response and its pagination links. Expected a FHIR Bundle.",
+          "Check the study UID and the referenced WADO-RS Endpoint address.",
+          "Check the retrieval response, multipart boundaries and transfer syntax.",
+          "Check whether the client can decode this DICOM transfer syntax.",
+        ][Math.max(0, steps.length - 1)] ||
+        "Inspect API requests for the last response.",
+      review: true,
+    });
+  return (
+    <>
+      <p>
+        The reference client checks only the steps it reached. Opening this
+        report sends no requests.
+      </p>
+      <CheckReport
+        title="SMART Imaging · Client-generated server conformance report"
+        findings={[...findings, ...samples]}
+      />
+      {connected && (
+        <>
+          <h3>Optional checks</h3>
+          <div className="row">
+            <label>
+              Expected study count
+              <input
+                type="number"
+                min="0"
+                step="1"
+                placeholder="Optional"
+                value={expected}
+                onChange={(e) =>
+                  expect(e.target.validity.valid ? e.target.value : "")
+                }
+              />
+            </label>
+            {studies.length > 0 && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void verifySamples()}
+              >
+                Run DICOM identifier check
+              </button>
+            )}
+          </div>
+          {!!studies.length && (
+            <p className="hint">
+              The DICOM check downloads one listed instance per study for up to
+              20 studies and compares its identifiers with FHIR. Results appear
+              in the report above.
+            </p>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
 function Viewer() {
+  const count = useViewer((s) => s.calls.length);
+  const base = useViewer((s) => s.iss);
+  const isConnected = useViewer((s) => s.connected);
   const idle = useViewer((s) => !s.steps.length && !s.error && !s.busy);
   return (
     <>
@@ -913,24 +1426,22 @@ function Viewer() {
         <div className={idle ? "viewer-start" : ""}>
           <Connection />
           {idle && (
-            <aside className="preview">
+            <div className="preview" aria-hidden="true">
               <SlicePrint />
-              <h2>Follow the API calls</h2>
-              <p>
-                See which services answered, inspect the granted access and
-                search for studies. Preview a retrieved image or download the
-                DICOM file.
-              </p>
-              <a href={spec + "discovery-app"} target="_blank" rel="noreferrer">
-                Spec · SMART Imaging workflow ↗
-              </a>
-            </aside>
+            </div>
           )}
         </div>
+        {!idle && count > 0 && (
+          <a className="inspector-link" href="#requests">
+            Inspect API requests ({count}) ↓
+          </a>
+        )}
+        {!idle && !isConnected && <SandboxChecks key={base} />}
         <div className="board" hidden={idle}>
           <Progress />
           <Images />
         </div>
+        {isConnected && <SandboxChecks key={base} />}
         <Calls />
       </main>
       <Footer />

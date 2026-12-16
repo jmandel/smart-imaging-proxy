@@ -1,3 +1,9 @@
+import {
+  connections,
+  forgetConnection,
+  method,
+  type Connection,
+} from "./connections";
 import { Emblem } from "./art";
 import { useEffect } from "react";
 const routes = [
@@ -64,6 +70,7 @@ import {
 function Saved() {
   const modal = useRef<HTMLDialogElement>(null);
   const [open, toggle] = useState(false);
+  const [profiles, showProfiles] = useState<Connection[]>([]);
   const [items, set] = useState<Entry[]>([]);
   const [error, fail] = useState(false);
   const [status, say] = useState("");
@@ -73,6 +80,7 @@ function Saved() {
     const refresh = () => {
       try {
         set(entries());
+        showProfiles(connections());
         show("");
         say("");
       } catch {
@@ -89,16 +97,16 @@ function Saved() {
       window.removeEventListener("saved-error", failed);
     };
   }, []);
-  async function copy(list: Entry[]) {
-    const text = handoff(list);
+  async function copy(list: Entry[], saved: Connection[] = []) {
+    const text = handoff(list, saved);
     try {
       await navigator.clipboard.writeText(text);
       show("");
       say(
         "Copied " +
-          list.length +
-          " private setup" +
-          (list.length === 1 ? "" : "s") +
+          (list.length + saved.length) +
+          " setup" +
+          (list.length + saved.length === 1 ? "" : "s") +
           ".",
       );
     } catch {
@@ -115,7 +123,7 @@ function Saved() {
           modal.current?.showModal();
         }}
       >
-        Saved setups {items.length || ""}
+        Saved setups {items.length + profiles.length || ""}
       </button>
       {error && (
         <small role="alert">
@@ -139,19 +147,24 @@ function Saved() {
           </button>
         </div>
         <p>
-          This browser remembers private links when you register a client or
-          create a sandbox. Anyone using this browser profile can open them.
+          Connections and private setup links are saved in this browser profile.
+          Anyone using it can open them.
         </p>
-        {open && items.length > 0 && (
+        {open && items.length + profiles.length > 0 && (
           <>
             <p>
-              <strong>Only share with a trusted agent.</strong> Client links
-              allow changes to test conditions and registration deletion.
-              Sandbox links allow configuration changes. Forgetting a link
-              removes this browser’s copy and leaves the registration active.
+              <strong>Only share with a trusted agent.</strong>{" "}
+              {items.length > 0 && (
+                <>
+                  Client links allow changes to test conditions and registration
+                  deletion. Sandbox links allow configuration changes.
+                  Forgetting a link removes this browser’s copy and leaves the
+                  registration active.
+                </>
+              )}
             </p>
-            <button className="primary" onClick={() => copy(items)}>
-              Copy all for agent ({items.length})
+            <button className="primary" onClick={() => copy(items, profiles)}>
+              Copy all for agent ({items.length + profiles.length})
             </button>
             <span role="status">{status}</span>
             {manual && (
@@ -161,6 +174,42 @@ function Saved() {
                 value={manual}
                 onFocus={(e) => e.target.select()}
               />
+            )}
+            {profiles.length > 0 && (
+              <>
+                <h3>Saved connections</h3>
+                {profiles.map((c) => (
+                  <section key={c.id}>
+                    <small>{method(c)}</small>
+                    <h3>
+                      <a href={"/client?connection=" + c.id}>{c.name} →</a>
+                    </h3>
+                    <code>{c.iss}</code>
+                    <div className="row">
+                      <a href={"/client?connection=" + c.id}>Open and edit</a>
+                      <a href={"/client?duplicate=" + c.id}>Duplicate</a>
+                      <button onClick={() => copy([], [c])}>
+                        Copy for agent
+                      </button>
+                      <button
+                        onClick={() => {
+                          if (
+                            confirm(
+                              "Forget this connection on this browser? The server registration and signing key will remain.",
+                            )
+                          )
+                            forgetConnection(c);
+                        }}
+                      >
+                        Forget
+                      </button>
+                    </div>
+                  </section>
+                ))}
+              </>
+            )}
+            {items.length > 0 && profiles.length > 0 && (
+              <h3>Private setup links</h3>
             )}
             {items.map((e) => (
               <section key={e.kind + e.id}>

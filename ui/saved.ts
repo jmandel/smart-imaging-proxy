@@ -1,3 +1,4 @@
+import type { Connection } from "./connections";
 // Persist only links issued by this installation, never the OAuth session.
 export type Entry = {
   kind: "client" | "sandbox";
@@ -43,10 +44,11 @@ export function activityURL(link: string, requestId?: string) {
   }
   return url.href;
 }
-export function handoff(entries: Entry[]) {
+export function handoff(entries: Entry[], connections: Connection[] = []) {
   return JSON.stringify(
     {
       origin: location.origin,
+      connections,
       setups: entries.map((e) => ({
         kind: e.kind,
         name: e.name,

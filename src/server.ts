@@ -630,6 +630,19 @@ export function start(
           "Could not validate the app token. Check the inspection client, keys and service endpoints.";
         response = error(reason, 503);
       }
+      if (suffix.endsWith("/ImagingStudy")) {
+        // Record the shape of a binding, never the supplied ID, URL or cursor.
+        const values = u.searchParams.getAll("patient");
+        checks.push(
+          values.length !== 1 || !values[0]
+            ? "Missing or repeated patient"
+            : /^https?:\/\//i.test(values[0])
+              ? "Absolute patient URL"
+              : "Local patient reference",
+        );
+        if (response.ok && u.searchParams.has("_cursor"))
+          checks.push("Followed next link");
+      }
       const condition = response.headers.get("X-Test-Condition") || undefined;
       if (!reason) {
         if (condition && !(response.ok && suffix.endsWith("/ImagingStudy")))
@@ -646,6 +659,8 @@ export function start(
             "Archive verification failed. Check the study mapping and upstream files.";
         else if (response.ok && suffix.endsWith("/ImagingStudy")) {
           const body = await response.clone().json();
+          if (body.link?.some((l: any) => l.relation === "next"))
+            checks.push("Next page available");
           const matches =
             body.entry?.filter(
               (e: any) => e.resource?.resourceType === "ImagingStudy",

@@ -1,5 +1,28 @@
 # Check an implementation
 
+## Check your app
+
+In the private developer console, expand Check my app under Request activity. Use your app normally. The report follows the newest grant by default. Pin a grant to inspect an earlier session. On the mixed layout, check the two searches separately. Confirm display and recovery in the app.
+
+To read the same text over HTTP, use S from your registration and the developer key from that registration as a bearer token. These reads leave test conditions unchanged.
+
+    GET S/diagnostics?report=normal
+    GET S/diagnostics?report=pages&grantId=<grantId>
+
+The response includes grantId and report. A null grantId means no matching grant remains in the recent activity. The report covers up to the last 100 events per app within 14 days. Anonymous discovery and requests sent directly to external services are outside its view.
+
+Choose normal, pages, retry or partial. To simulate a response, choose Simulate once in the console or use [test conditions]($ORIGIN/guides/debug.txt). The next eligible request for the registration consumes the setting, including requests from another session using the same client ID. A later success on the same redacted route does not prove the app automatically retried the identical request.
+
+## Check a sandbox
+
+In the [reference client]($ORIGIN/client), enter the sandbox’s clinical FHIR base. For discovery alone, choose Check discovery only. This reads SMART configuration and checks the advertised imaging and OAuth endpoints for the selected access method without registering an app or starting authorization.
+
+For a full check, choose Connect. Open “View client-generated server conformance report” to see the steps reached so far, including failed requests. If sign-in stalls on the authorization site, use Back to return to the client in the same tab. The client can report the steps before the redirect and whether it received a code. It cannot inspect the sign-in page. Opening the report sends no requests.
+
+After authorization, review the results below the preview. Enter a known study count if available, including zero for an expected empty result. A mismatch is a reason to check the sample data, grant and release policy.
+
+“Run DICOM identifier check” sends additional DICOMweb requests for one listed instance per study in the first 20 results. It compares Study Instance, Series Instance and SOP Instance UIDs with ImagingStudy. Missing instance lists are reported as skipped. Clinical report links are compared when the grant and response supply them. Copy report produces text you can review and share with a developer.
+
 ## Follow the sample requests
 
 The [client source]($ORIGIN/examples/imaging-check.mjs) doubles as API documentation. Read the numbered functions in order or jump to patientFor() to compare patient references across services. Each step shows how to construct a request or interpret its response. The [client guide]($ORIGIN/guides/client.txt) covers additional scopes, reports and external issuers.

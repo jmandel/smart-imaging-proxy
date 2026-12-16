@@ -17,7 +17,7 @@ The header’s **Saved setups** menu remembers verified private links in this br
 With Bun installed, run `bun install --frozen-lockfile` and `bun run start`. Open [the local demo](http://127.0.0.1:4210/s/demo). Bun binds to loopback. PORT defaults to 4210 and DB_PATH to .local/sandboxes.sqlite.
 
 - `bun run check` runs TypeScript and tests, including external service fixtures, a mock archive and per-client conditions.
-- `bun run browser` starts an in-memory instance for Chromium checks. Set CHROME_PATH if needed.
+- `bun run browser` starts in-memory instances for Chromium checks. It exercises the optional reports, including sample DICOM UID comparisons across layouts and grant types. GitHub Actions runs both commands for pull requests and pushes to main. Set CHROME_PATH if needed.
 Read the [sample client](public/examples/imaging-check.mjs) as API documentation in eight steps, from discovery to cleanup. To try it with Node 22+ or Bun, [download the same source](https://imaging.argo.run/examples/imaging-check.mjs) and run `node imaging-check.mjs --base https://imaging.argo.run/s/demo --mode patient`.
 
 **Repository shortcut.** `probe` is the package.json shortcut for that same file. From this directory, `bun run probe --base http://127.0.0.1:4210/s/demo --mode patient` tests a running instance. Substitute `confidential` for a signed interactive app or `backend` for service access or add `--patient robin-example` to exercise an empty patient search.

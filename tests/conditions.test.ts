@@ -1,3 +1,5 @@
+import { appFindings } from "../src/checks";
+import { compareInstance } from "../ui/verify-dicom";
 import { test, expect, beforeEach, afterEach } from "bun:test";
 import { generateKeyPair, exportJWK, SignJWT } from "jose";
 import { start } from "../src/server";
@@ -56,6 +58,18 @@ async function client() {
   expect(response.status).toBe(200);
   const { access_token } = await response.json();
   return {
+    async report(query: string) {
+      const r = await fetch(base + "/diagnostics?" + query, {
+        headers: { authorization: "Bearer " + debug_key },
+      });
+      return { status: r.status, ...(await r.json()) };
+    },
+    async events() {
+      const result = await fetch(base + "/diagnostics", {
+        headers: { authorization: "Bearer " + debug_key },
+      });
+      return (await result.json()).events;
+    },
     get: (url = search) =>
       fetch(url, { headers: { authorization: "Bearer " + access_token } }),
     async set(conditions?: object) {
@@ -183,4 +197,74 @@ test("delays are stage-specific and keep the original response", async () => {
       expect(response.status).toBe(200);
     }),
   );
+});
+
+test("app report explains failed binding, paging, recovery and partial data without query values", async () => {
+  const a = await client();
+  expect(
+    (await a.get(search.split("?")[0] + "?patient=private-example")).status,
+  ).toBe(403);
+  await a.set({ search: { effect: "503", times: 1 } });
+  await a.get();
+  await a.set({ search: { effect: "page", times: 1 } });
+  let page = await (await a.get()).json();
+  const url = path(page);
+  while (page.link.some((l: any) => l.relation === "next"))
+    page = await (
+      await a.get(page.link.find((l: any) => l.relation === "next").url)
+    ).json();
+  await a.set({ retrieval: { effect: "partial", times: 1 } });
+  expect((await a.get(url)).status).toBe(206);
+  const events = await a.events();
+  expect(JSON.stringify(events)).not.toMatch(
+    /private-example|sam-example|_cursor/,
+  );
+  const findings = appFindings(events, "demo", "pages");
+  const report = JSON.stringify(findings);
+  expect(report).toContain("full clinical Patient URL");
+  expect(report).toContain("Local patient reference");
+  expect(report).toContain("last page");
+  expect(report).toContain("signed client assertion");
+  expect(report).toContain("A later request");
+  expect(report).toContain("After partial data");
+  expect(report).not.toContain("simulation observed");
+});
+test("sample verification detects mismatched DICOM identifiers", async () => {
+  const a = await client();
+  const bundle = await (await a.get()).json();
+  const series = bundle.entry[0].resource.series[0],
+    instance = series.instance[0];
+  const url = path(bundle);
+  const uid = url.split("/").at(-1)!;
+  const r = await a.get(
+    url + "/series/" + series.uid + "/instances/" + instance.uid,
+  );
+  const parts = multipart(
+    new Uint8Array(await r.arrayBuffer()),
+    r.headers.get("Content-Type")!,
+  );
+  expect(compareInstance(parts, uid, series.uid, instance.uid)).toBeUndefined();
+  expect(compareInstance(parts, uid, series.uid, "wrong")).toContain(
+    "SOP Instance",
+  );
+  expect(compareInstance(parts, "wrong", series.uid, instance.uid)).toContain(
+    "Study Instance",
+  );
+  expect(compareInstance(parts, uid, "wrong", instance.uid)).toContain(
+    "Series Instance",
+  );
+});
+
+test("text report only covers the requesting registration and chosen grant", async () => {
+  const a = await client(),
+    b = await client();
+  await a.get();
+  const { grantId, report } = await a.report("report=normal");
+  expect(grantId).toBeTruthy();
+  expect(report).toContain("4 matching studies");
+  expect(report).not.toContain("sam-example");
+  expect(
+    (await b.report("report=normal&grantId=" + grantId)).grantId,
+  ).toBeNull();
+  expect((await a.report("report=unknown")).status).toBe(400);
 });

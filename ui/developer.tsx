@@ -1,3 +1,5 @@
+import { appReport, exercises, type Exercise } from "../src/checks";
+import { CheckReport } from "./check-report";
 import { save, savedClient } from "./saved";
 import {
   useCallback,
@@ -324,6 +326,99 @@ const linkedRequest = activityLink
   ? new URLSearchParams(location.hash.slice(1)).get("request") || ""
   : "";
 const empty: EventRow[] = [];
+function AppChecks({
+  events,
+  layout,
+  onApply,
+  disabled,
+}: {
+  events: EventRow[];
+  layout: string;
+  onApply: (body: Rules) => void;
+  disabled: boolean;
+}) {
+  const [exercise, choose] = useState<Exercise>("normal");
+  const [selection, pick] = useState("");
+  const grants = [
+    ...new Set(events.map((e) => e.grantId).filter((v): v is string => !!v)),
+  ].reverse();
+  const grant = selection || grants[0];
+  const rows = events.filter((e) => grant && e.grantId === grant);
+  const [, instructions, condition] = exercises[exercise];
+  const [stage, effect] = condition.split(".");
+  return (
+    <details className="workflow-checks">
+      <summary>Check my app</summary>
+      <p>
+        Use your app as usual. This report follows one grant in the recent
+        activity below. Discovery and requests sent directly to other services
+        are invisible here.
+      </p>
+      <div className="row">
+        <label>
+          Scenario
+          <select
+            value={exercise}
+            onChange={(e) => choose(e.target.value as Exercise)}
+          >
+            {Object.entries(exercises).map(([k, [name]]) => (
+              <option key={k} value={k}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Grant
+          <select value={selection} onChange={(e) => pick(e.target.value)}>
+            <option value="">Follow latest grant</option>
+            {grants.map((id) => (
+              <option key={id} value={id}>
+                {new Date(
+                  events.find((e) => e.grantId === id)!.at,
+                ).toLocaleTimeString()}{" "}
+                · {id.slice(0, 8)}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <p>
+        {instructions}{" "}
+        {layout === "mixed" &&
+          "For Sam, look for CT and MRI from the first server and two X-rays from the second."}
+      </p>
+      {condition && (
+        <>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => {
+              pick("");
+              onApply({ [stage]: { effect, times: 1 } });
+            }}
+          >
+            Simulate once · {effects[stage][effect]}
+          </button>
+          <p className="hint">
+            {disabled
+              ? "Check active or unsaved test conditions before starting another simulation."
+              : "Affects the next eligible request from this client across all grants. Reset in Test conditions."}
+          </p>
+        </>
+      )}
+      {rows.length ? (
+        <CheckReport {...appReport(rows, layout, exercise)} />
+      ) : (
+        <p>
+          {selection
+            ? "Grant no longer in recent activity. Choose another grant."
+            : "Waiting for a token exchange. Connect your app to this sandbox."}
+        </p>
+      )}
+    </details>
+  );
+}
 export function LiveActivity({
   url,
   secret,
@@ -331,7 +426,9 @@ export function LiveActivity({
   chronological = false,
   onClear,
   onConditions,
+  appCheck,
 }: {
+  appCheck?: (rows: EventRow[]) => ReactNode;
   url: string;
   secret: string;
   initial?: EventRow[];
@@ -461,6 +558,7 @@ export function LiveActivity({
   );
   return (
     <div className="live-activity">
+      {appCheck?.(rows)}
       <div className="row">
         <strong>
           {paused
@@ -784,6 +882,14 @@ export function Developer({
               secret={secret}
               initial={log.events}
               onConditions={syncConditions}
+              appCheck={(rows) => (
+                <AppChecks
+                  events={rows}
+                  layout={new URL(base).pathname.split("/")[2]}
+                  disabled={busy || !!draft || Object.keys(active).length > 0}
+                  onApply={(body) => void action("conditions", "PUT", body)}
+                />
+              )}
               onClear={() => {
                 if (!busy && confirm("Clear this app’s request history?"))
                   void action("diagnostics", "DELETE");

@@ -1,3 +1,6 @@
+import { connection, saveConnection, registrationKey } from "./connections";
+import { compareInstance } from "./verify-dicom";
+import type { Finding } from "../src/checks";
 import artCards from "./art-cards.json";
 import { save, savedClient, privateLink } from "./saved";
 import { inspectRequest, inspectResponse } from "./inspect";
@@ -23,6 +26,7 @@ type Series = Link & {
   instance?: Instance[];
 };
 type Study = Link & {
+  subject?: { reference?: string };
   id: string;
   description?: string;
   started?: string;
@@ -52,6 +56,8 @@ type Credentials = {
   signed: boolean;
   alg: Algorithm;
   scope: string;
+  profileId: string;
+  profileName: string;
   kid?: string;
   calls?: Call[];
   iss: string;
@@ -101,14 +107,6 @@ export const defaultScope = (iss: string, backend: boolean) =>
     ? "system/ImagingStudy.rs"
     : (preset(iss) ? "openid fhirUser patient/DiagnosticReport.rs " : "") +
       "launch/patient patient/ImagingStudy.rs";
-export const registrationKey = (
-  iss: string,
-  backend: boolean,
-  signed: boolean,
-  alg: Algorithm,
-) =>
-  "registered-" +
-  JSON.stringify([iss.replace(/\/+$/, ""), backend, signed, signed ? alg : ""]);
 export const recalled = (
   iss: string,
   backend: boolean,
@@ -118,7 +116,29 @@ export const recalled = (
   localStorage.getItem(registrationKey(iss, backend, signed, alg)) ||
   defaultClient(iss, signed);
 const signed = backend || query.get("mode") === "confidential";
+const profileKey = query.get("connection") || query.get("duplicate");
+const profile = connection(profileKey);
+export const startWithPicker =
+  query.get("choose") === "1" &&
+  !profileKey &&
+  !query.has("iss") &&
+  !query.has("code") &&
+  !query.has("error");
 const initial = {
+  profileId: query.has("duplicate") ? "" : profile?.id || "",
+  profileName: profile
+    ? (query.has("duplicate") ? "Copy of " : "") + profile.name
+    : "",
+  saveStatus:
+    profileKey && !profile ? "Connection unavailable in this browser." : "",
+  discoveryIssue: "",
+  preflight: false,
+  interrupted: false,
+  samples: [] as Finding[],
+  inventory: [] as Finding[],
+  searchComplete: false,
+  usedOverride: false,
+  connectionMode: "",
   reports: [] as Report[],
   reportStatus: "",
   debugLink: "",
@@ -139,7 +159,6 @@ const initial = {
   override: "",
   busy: false,
   connected: false,
-  expanded: true,
   steps: [] as { detail: string; active: boolean }[],
   status: "Choose Connect to try a sample study.",
   error: "",
@@ -153,6 +172,19 @@ const initial = {
   parts: [] as Part[],
   pixels: undefined as ImageData | undefined,
   message: "No study loaded",
+  ...(profile
+    ? {
+        iss: profile.iss,
+        client: profile.client,
+        alg: profile.alg,
+        backend: profile.backend,
+        signed: profile.signed,
+        scope: profile.scope,
+        override: profile.override,
+        patient: profile.patient,
+        independentPatient: profile.independentPatient,
+      }
+    : {}),
 };
 export const useViewer = create<typeof initial>(() => initial);
 export const { getState: get, setState: set } = useViewer;
@@ -180,7 +212,6 @@ export async function task(fn: Action) {
     set({
       status: labels[Math.max(0, get().steps.length - 1)] + " stopped",
       error,
-      expanded: !token || error.includes("401"),
       retry: token ? fn : null,
     });
   } finally {
@@ -230,35 +261,19 @@ function trusted(value: string, what: string) {
 function logCall(event: Call) {
   set((s) => ({ calls: [...s.calls.slice(-99), event] }));
 }
-async function request(
-  target: string,
-  options: RequestInit = {},
-  retryCount = 0,
-): Promise<Response> {
+export function clinicalBase(value: string) {
+  const base = url(value);
+  if (base.search) fail("Use the clinical FHIR base without query parameters.");
+  return base.href.replace(/\/+$/, "");
+}
+
+async function capture(
+  u: string,
+  options: RequestInit,
+  operation: string,
+  retryCount: number,
+) {
   const method = options.method || "GET";
-  const registration = method === "POST" && typeof options.body === "string";
-  const bearer = new Headers(options.headers).has("authorization");
-  const operation = registration
-    ? "Client registration"
-    : method === "POST"
-      ? "Token exchange"
-      : bearer
-        ? new Headers(options.headers).has("Accept")
-          ? "DICOM retrieval"
-          : target.includes("/DiagnosticReport?")
-            ? "Clinical reports"
-            : "ImagingStudy search"
-        : "SMART discovery";
-  const u = trusted(
-    target,
-    registration
-      ? "public client registration details"
-      : bearer
-        ? "your access token"
-        : method === "POST"
-          ? "the token request"
-          : "the discovery request",
-  );
   const at = new Date().toISOString();
   const started = performance.now();
   let response: Response | undefined;
@@ -289,6 +304,38 @@ async function request(
       ms,
     });
   }
+  return response;
+}
+async function request(
+  target: string,
+  options: RequestInit = {},
+  retryCount = 0,
+): Promise<Response> {
+  const method = options.method || "GET";
+  const registration = method === "POST" && typeof options.body === "string";
+  const bearer = new Headers(options.headers).has("authorization");
+  const operation = registration
+    ? "Client registration"
+    : method === "POST"
+      ? "Token exchange"
+      : bearer
+        ? new Headers(options.headers).has("Accept")
+          ? "DICOM retrieval"
+          : target.includes("/DiagnosticReport?")
+            ? "Clinical reports"
+            : "ImagingStudy search"
+        : "SMART discovery";
+  const u = trusted(
+    target,
+    registration
+      ? "public client registration details"
+      : bearer
+        ? "your access token"
+        : method === "POST"
+          ? "the token request"
+          : "the discovery request",
+  );
+  const response = await capture(u, options, operation, retryCount);
   if (response.ok) return response;
   const delay = response.headers.get("Retry-After");
   if (
@@ -365,18 +412,67 @@ async function assertion(client: string, endpoint: string) {
   );
   return payload + "." + b64(sig);
 }
+
+export function rememberConnection(automatic = false) {
+  const current = get();
+  try {
+    const iss = clinicalBase(current.iss);
+    if (preset(iss)) return;
+    const override = current.override ? clinicalBase(current.override) : "";
+    const saved = saveConnection(
+      { ...current, iss, override },
+      current.profileName,
+      current.profileId,
+      automatic && !current.profileName,
+    );
+    set({
+      profileId: saved.id,
+      profileName: saved.name,
+      saveStatus: "Saved in this browser.",
+    });
+  } catch {
+    set({
+      saveStatus: "Couldn’t save. Check the FHIR URLs and browser storage.",
+    });
+  }
+}
+export async function checkSetup() {
+  await discover();
+  set({
+    preflight: true,
+    status: "Discovery complete. No sign-in or registration attempted.",
+  });
+}
 async function discover() {
   token = undefined;
-  set({ studies: [], connected: false, calls: [], steps: [] });
+  set({
+    studies: [],
+    discoveryIssue: "",
+    preflight: false,
+    interrupted: false,
+    connected: false,
+    calls: [],
+    steps: [],
+    inventory: [],
+    samples: [],
+    searchComplete: false,
+    usedOverride: !!get().override,
+    connectionMode: "",
+    reports: [],
+    reportStatus: "",
+  });
   clearImages();
-  set({ expanded: false });
   progress(0, "Reading SMART configuration…", true);
-  const iss = url(get().iss).href.replace(/\/+$/, "");
-  if (new URL(iss).search)
-    fail("Use the clinical FHIR base without query parameters.");
+  set({
+    discoveryIssue:
+      "Enter an HTTPS or loopback clinical FHIR base without a query or fragment.",
+  });
+  const iss = clinicalBase(get().iss);
   const backend = get().backend;
   const { signed, alg, scope } = get();
   credentials = {
+    profileId: get().profileId,
+    profileName: get().profileName,
     iss,
     backend,
     signed,
@@ -391,15 +487,36 @@ async function discover() {
     endpoint: "",
     detail: "",
   };
+  set({
+    discoveryIssue:
+      "Could not read SMART configuration. Check the FHIR base, browser access and JSON response.",
+  });
   const config = await (
     await request(iss + "/.well-known/smart-configuration")
   ).json();
+  for (const field of backend
+    ? ["token_endpoint"]
+    : ["token_endpoint", "authorization_endpoint"]) {
+    set({
+      discoveryIssue:
+        "SMART configuration needs a valid " +
+        field +
+        " for this access method.",
+    });
+    if (typeof config?.[field] !== "string") fail(get().discoveryIssue);
+    url(config[field]);
+  }
+  set({
+    discoveryIssue:
+      "Check the smart-imaging-access capability and associated_endpoints in SMART discovery.",
+  });
   credentials.targets = discoverImaging(iss, config, credentials.override);
   for (const t of credentials.targets) url(t.imaging);
   credentials.endpoint = url(config.token_endpoint).href;
   credentials.detail =
     (credentials.override ? "Manual imaging override · " : "Imaging · ") +
     credentials.targets.map((t) => t.imaging).join(" · ");
+  set({ discoveryIssue: "" });
   progress(0, credentials.detail);
   return config;
 }
@@ -410,7 +527,7 @@ function historyLink(id: string) {
 async function registerClient(config: any) {
   if (!config.registration_endpoint)
     fail(
-      "No registration endpoint was advertised. Open Client setup, register with the operator and enter the assigned client ID.",
+      "This server does not advertise dynamic registration. Use the registration details to register with the operator, then enter the assigned client ID.",
     );
   const response = await request(config.registration_endpoint, {
     method: "POST",
@@ -445,16 +562,29 @@ async function registerClient(config: any) {
       secret: registration.debug_key,
     });
   set({ client: credentials.client, debugLink: link });
+  if (!preset(credentials.iss)) {
+    rememberConnection(true);
+    credentials.profileId = get().profileId;
+    credentials.profileName = get().profileName;
+  }
 }
 export async function registerOnly() {
   const config = await discover();
+  progress(1, "Registering the client…", true);
   await registerClient(config);
+  progress(1, "Registration complete. Authorization has not started.");
   set({
-    expanded: true,
     status: "Registered. Check the assigned client ID, then connect.",
   });
 }
+export function switchServer() {
+  token = undefined;
+  searches = [];
+  set(initial);
+}
 export async function connect() {
+  if (!get().client.trim() && !preset(get().iss))
+    fail("Enter your client ID or choose dynamic registration.");
   const config = await discover();
   progress(1, "Preparing authorization…", true);
   const { iss, backend, scope: patientScope, signed, alg } = credentials;
@@ -464,11 +594,11 @@ export async function connect() {
       fail(
         "This server advertises " +
           supported.join(", ") +
-          ". Choose a supported signing algorithm in Client setup and register its public key.",
+          ". Choose a supported signing algorithm under Registration details and register its public key.",
       );
     credentials.kid = (await signingKey(iss, backend, alg)).kid;
   }
-  if (!credentials.client) await registerClient(config);
+  if (!credentials.client && preset(iss)) await registerClient(config);
   const client = credentials.client;
   if (backend) {
     return exchange({
@@ -507,20 +637,24 @@ export async function connect() {
       time: Date.now(),
     }),
   );
+  history.replaceState({ pending: state }, "", "/client");
   location.assign(auth.href);
 }
-async function resume() {
+async function resume(pending?: string) {
   progress(1, "Checking authorization…", true);
-  const name = "viewer-" + query.get("state");
+  const name = "viewer-" + (pending || query.get("state"));
   credentials = JSON.parse(sessionStorage.getItem(name) || "null");
   sessionStorage.removeItem(name);
   if (!credentials || Date.now() - (credentials.time ?? 0) > 600000)
     fail("This sign-in session is missing or expired. Connect again.");
   set({
     iss: credentials.iss,
+    profileId: credentials.profileId || "",
+    profileName: credentials.profileName || "",
     client: credentials.client,
     debugLink: historyLink(credentials.client),
     override: credentials.override,
+    usedOverride: !!credentials.override,
     signed: credentials.signed,
     alg: credentials.alg,
     scope: credentials.scope,
@@ -528,8 +662,22 @@ async function resume() {
     patient: credentials.patient,
     independentPatient: credentials.independentPatient,
   });
-  set({ expanded: false });
   progress(0, credentials.detail);
+  if (pending || query.has("error")) {
+    set({ interrupted: true });
+    progress(
+      1,
+      pending
+        ? "Returned before sign-in completed."
+        : "Authorization ended without a code.",
+      true,
+    );
+    fail(
+      pending
+        ? "No sign-in response received. You can review the partial report or connect again."
+        : "Authorization ended without a code. Check the account, requested scopes and registration.",
+    );
+  }
   progress(1, "Exchanging the authorization code…", true);
   if (!query.get("code"))
     fail(
@@ -576,6 +724,7 @@ async function exchange(params: Record<string, string>) {
       .join(" / "),
   );
   token = grant.access_token;
+  if (!preset(credentials.iss)) rememberConnection(true);
   if (credentials.client && credentials.client !== "viewer") {
     localStorage.setItem(
       registrationKey(
@@ -587,7 +736,16 @@ async function exchange(params: Record<string, string>) {
       credentials.client,
     );
   }
-  set({ connected: true, reports: [], reportStatus: "" });
+  set({
+    connected: true,
+    reports: [],
+    reportStatus: "",
+    connectionMode: credentials.backend
+      ? "Backend Services"
+      : credentials.signed
+        ? "Confidential app"
+        : "Public app",
+  });
   if (
     !credentials.backend &&
     grant.patient &&
@@ -651,13 +809,28 @@ function imagingStudy(
 }
 export async function search() {
   clearImages();
-  set({ studies: [], study: "0", series: "", instance: "" });
+  set({
+    studies: [],
+    study: "0",
+    series: "",
+    instance: "",
+    samples: [],
+    inventory: [],
+    searchComplete: false,
+  });
   progress(2, "Searching for studies…", true);
   const studies: ReturnType<typeof imagingStudy>[] = [];
   let incomplete = false;
   const totals: string[] = [];
   for (const { imaging, patient } of searches) {
     const before = studies.length;
+    let pages = 0,
+      wrongType = false,
+      wrongSubject = false;
+    const expectedPatient =
+      patient.startsWith("http://") || patient.startsWith("https://")
+        ? patient
+        : imaging + "/Patient/" + patient;
     progress(2, "Searching " + imaging, true);
     let next: string | null =
       imaging +
@@ -672,7 +845,18 @@ export async function search() {
       ).json();
       if (bundle.resourceType !== "Bundle")
         fail("Expected a FHIR search Bundle.");
+      pages++;
+      wrongType ||= bundle.type !== "searchset";
       for (const { resource: r } of bundle.entry ?? []) {
+        if (
+          r?.resourceType === "ImagingStudy" &&
+          typeof r.subject?.reference === "string"
+        ) {
+          const ref = r.subject.reference;
+          wrongSubject ||=
+            (ref.startsWith("Patient/") ? imaging + "/" + ref : ref) !==
+            expectedPatient;
+        }
         if (r?.resourceType === "ImagingStudy")
           studies.push(imagingStudy(imaging, r, bundle));
         if (
@@ -687,6 +871,32 @@ export async function search() {
       next = link ? new URL(link, next).href : null;
     }
     incomplete ||= !!next;
+    const issues = [
+      wrongType ? "Expected a searchset Bundle." : "",
+      wrongSubject
+        ? "A study subject differs from the requested patient. Check the patient namespace."
+        : "",
+      next ? "More pages remain after the client’s 50-page limit." : "",
+    ].filter(Boolean);
+    set((s) => ({
+      inventory: [
+        ...s.inventory,
+        {
+          title: "Search " + (s.inventory.length + 1),
+          detail:
+            studies.length -
+            before +
+            (studies.length - before === 1 ? " study on " : " studies on ") +
+            pages +
+            (pages === 1 ? " page · " : " pages · ") +
+            (patient.includes("/") ? "patient URL" : "local patient ID") +
+            ". " +
+            issues.join(" "),
+          review: !!issues.length,
+          requestId: s.calls.at(-1)?.requestId,
+        },
+      ],
+    }));
     totals.push(imaging + " · " + (studies.length - before));
   }
   progress(
@@ -697,6 +907,7 @@ export async function search() {
       (incomplete ? " · Incomplete search" : "") +
       (totals.length > 1 ? " · " + totals.join(" / ") : ""),
   );
+  set({ searchComplete: !incomplete });
   if (!studies.length) {
     const message = incomplete
       ? "Incomplete search. Try again later."
@@ -712,42 +923,177 @@ export function select(series: string, instance: string) {
   set({ series, instance, error: "", retry: null });
   progress(3, "Select Retrieve to load these images.", true);
 }
+function studyPath(
+  base: string | undefined,
+  uid: string,
+  s?: Series,
+  i?: Instance,
+) {
+  if (!base)
+    fail(
+      "No WADO-RS Endpoint found. Check the included and contained resources.",
+    );
+  const u = url(base);
+  if (u.search)
+    fail("This client requires a retrieval base without query parameters.");
+  return (
+    u.href.replace(/\/+$/, "") +
+    "/studies/" +
+    encodeURIComponent(uid!) +
+    (s ? "/series/" + encodeURIComponent(s.uid) : "") +
+    (i ? "/instances/" + encodeURIComponent(i.uid) : "")
+  );
+}
+
+export async function verifySamples() {
+  if (get().busy) return;
+  const { status } = get();
+  set({ busy: true });
+  try {
+    await sampleStudies();
+  } catch {
+    set((s) => ({
+      samples: [
+        ...s.samples,
+        {
+          title: "Image check",
+          review: true,
+          detail: "Could not read the study or series metadata.",
+        },
+      ],
+    }));
+  } finally {
+    set({ busy: false, status });
+  }
+}
+async function sampleStudies() {
+  const { studies } = get();
+  const samples: Finding[] = [];
+  let matches = 0;
+  let processed = 0;
+  set({ samples: [] });
+  for (const [i, study] of studies.slice(0, 20).entries()) {
+    processed++;
+    const title = "Study " + (i + 1);
+    const series = study.resource.series?.find(
+      (s) => s.uid && s.instance?.[0]?.uid,
+    );
+    const instance = series?.instance?.[0];
+    if (!series || !instance || !study.uid) {
+      samples.push({
+        title,
+        detail:
+          "Skipped. No study, series and instance UID combination was listed.",
+      });
+      continue;
+    }
+    const before = get().calls.at(-1);
+    try {
+      const address = studyPath(
+        study.endpoint(series) || study.endpoint(study.resource),
+        study.uid,
+        series,
+        instance,
+      );
+      const response = await request(address, {
+        headers: {
+          ...authorize(),
+          Accept: 'multipart/related; type="application/dicom"',
+        },
+      });
+      const parts = multipart(
+        new Uint8Array(await response.arrayBuffer()),
+        response.headers.get("content-type") || "",
+      );
+      const problem =
+        response.status !== 200
+          ? "Expected HTTP 200 for one instance. Received " +
+            response.status +
+            "."
+          : compareInstance(parts, study.uid, series.uid, instance.uid);
+      if (problem)
+        samples.push({
+          title,
+          detail: problem,
+          review: true,
+          requestId: get().calls.at(-1)?.requestId,
+        });
+      else matches++;
+    } catch {
+      const call = get().calls.at(-1);
+      const sent = call !== before;
+      samples.push({
+        title,
+        detail: !sent
+          ? "No request sent. Check the WADO-RS address and destination approval."
+          : call?.status === 200
+            ? "Could not read the response as DICOM. Check its Content-Type and multipart boundaries."
+            : "Instance request failed. See API requests for the response.",
+        review: true,
+        requestId: sent ? call?.requestId : undefined,
+      });
+      if (!sent) break;
+    }
+    set({
+      samples: [
+        ...samples,
+        {
+          title: "Image check",
+          detail:
+            "Checked " +
+            processed +
+            " of " +
+            Math.min(studies.length, 20) +
+            " studies…",
+        },
+      ],
+    });
+  }
+
+  set({
+    samples: [
+      ...(matches
+        ? [
+            {
+              title: "Sample images",
+              detail:
+                "DICOM study, series and instance UIDs match FHIR for " +
+                matches +
+                " of " +
+                Math.min(studies.length, 20) +
+                " sampled studies.",
+            },
+          ]
+        : []),
+      ...samples,
+      ...(processed < Math.min(20, studies.length)
+        ? [{ title: "Stopped", detail: "Remaining studies were not checked." }]
+        : []),
+    ],
+  });
+}
+
 function paths() {
   const { uid, resource, endpoint } = get().studies[Number(get().study)];
   if (!uid) fail("Study identifier missing. Check urn:dicom:uid.");
   const root = endpoint(resource);
-  function path(base: string | undefined, s?: Series, i?: Instance) {
-    if (!base)
-      fail(
-        "No WADO-RS Endpoint found. Check the included and contained resources.",
-      );
-    const u = url(base);
-    if (u.search)
-      fail("This client requires a retrieval base without query parameters.");
-    return (
-      u.href.replace(/\/+$/, "") +
-      "/studies/" +
-      encodeURIComponent(uid!) +
-      (s ? "/series/" + encodeURIComponent(s.uid) : "") +
-      (i ? "/instances/" + encodeURIComponent(i.uid) : "")
-    );
-  }
   const series =
     get().series === "" ? undefined : resource.series?.[Number(get().series)];
   if (series)
     return [
-      path(
+      studyPath(
         endpoint(series) || root,
+        uid,
         series,
         get().instance === ""
           ? undefined
           : series.instance?.[Number(get().instance)],
       ),
     ];
-  if (root) return [path(root)];
+  if (root) return [studyPath(root, uid)];
   if (!resource.series?.length)
     fail("The study has neither a retrieval endpoint nor any series.");
-  return resource.series.map((s) => path(endpoint(s), s));
+  return resource.series.map((s) => studyPath(endpoint(s), uid, s));
 }
 export async function retrieve() {
   clearImages();
@@ -854,5 +1200,16 @@ export function display(frame: number) {
 function clearImages() {
   set({ parts: [], pixels: undefined, frame: 0, message: "No study loaded" });
 }
-history.replaceState(null, "", "/client");
-if (query.has("code") || query.has("error")) task(resume);
+function restoreAttempt() {
+  const pending = history.state?.pending;
+  history.replaceState(null, "", "/client");
+  if (pending && sessionStorage.getItem("viewer-" + pending))
+    void task(() => resume(pending));
+}
+if (query.has("code") || query.has("error")) {
+  history.replaceState(null, "", "/client");
+  void task(resume);
+} else restoreAttempt();
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted && history.state?.pending) restoreAttempt();
+});

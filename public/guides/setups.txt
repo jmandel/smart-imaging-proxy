@@ -20,6 +20,8 @@ Saved setups → Copy for agent exports one entry. Copy all for agent exports al
 
 Private links and exports contain credentials for the issuing reference site. The public setup URL is S without a fragment. Exports omit OAuth tokens, cookies, archive credentials and signing keys. A signed client can reuse its key in the original browser profile. An independent agent can register its own public key. Forget removes the local bookmark only.
 
+The connections array in the JSON lists saved reference client settings separately from private links. Each id identifies a local profile. In the originating browser open $ORIGIN/client?connection=<id> to edit it. The client field is the OAuth client ID. A copied profile excludes signing keys, tokens and trust decisions.
+
 ## Manage and verify a setup
 
 POST with "allowDraft":true saves a setup even if a required origin is missing from TRUSTED_ORIGINS. The response then contains enabled=false. GET $ORIGIN/api/sandboxes/<id> with the operator key returns pendingOrigins, the exact list the host needs to configure (@jmandel for the hosted sandbox). Once pendingOrigins is empty, PUT {"enabled":true} activates the public page and test endpoints.

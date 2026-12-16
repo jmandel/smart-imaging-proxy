@@ -52,6 +52,50 @@ export async function checkConsole(browser: Browser, origin: string) {
       await page.evaluate(() => document.body.scrollWidth <= innerWidth),
     );
   }
+
+  await page.click(".switch button:nth-child(2)");
+  await page.type("input[name=redirect]", "http://localhost:3333/draft");
+  async function checkLayout(id: string) {
+    const path = "/s/" + id;
+    await page.waitForFunction(
+      (path) =>
+        location.pathname === path &&
+        document
+          .querySelector(".layout-choices [aria-current]")
+          ?.getAttribute("href") === path &&
+        document.querySelector(".discovery .copy code")?.textContent ===
+          location.origin + path + "/fhir" &&
+        document.querySelector(".dynreg .copy code")?.textContent ===
+          location.origin + path + "/register",
+      {},
+      path,
+    );
+    assert.equal(
+      await page.$eval(
+        "input[name=redirect]",
+        (el) => (el as HTMLInputElement).value,
+      ),
+      "http://localhost:3333/draft",
+    );
+    assert.ok(await page.$("textarea[name=keys]"));
+    assert.ok(
+      await page.evaluate(() => document.body.scrollWidth <= innerWidth),
+    );
+  }
+  for (const id of ["unified", "independent", "mixed"]) {
+    await page.click('.layout-choices a[href="/s/' + id + '"]');
+    await checkLayout(id);
+  }
+  await page.goBack();
+  await checkLayout("independent");
+  await page.goForward();
+  await checkLayout("mixed");
+  await page.click('.layout-choices a[href="/s/demo"]');
+  await checkLayout("demo");
+  await page.click(".switch button:first-child");
+  await page.$eval("input[name=redirect]", (el) => {
+    (el as HTMLInputElement).value = "";
+  });
   const marks = await page.$$eval(".account .plate", (els) =>
     els.map((e) => e.innerHTML),
   );
@@ -71,6 +115,23 @@ export async function checkConsole(browser: Browser, origin: string) {
   assert.ok(
     await login.evaluate(() => document.body.scrollWidth <= innerWidth),
   );
+
+  for (const width of [320, 900]) {
+    await login.setViewport({ width, height: 850 });
+    assert.ok(
+      await login.$$eval("button[data-patient]", (buttons) =>
+        buttons.every((button) => {
+          const name = button.querySelector("strong")!.getBoundingClientRect();
+          const label = button.querySelector("span")!.getBoundingClientRect();
+          return (
+            name.left === label.left &&
+            label.top >= name.bottom &&
+            button.scrollWidth <= button.clientWidth
+          );
+        }),
+      ),
+    );
+  }
   await login.close();
   await page.type("input[name=redirect]", "http://localhost:3000/callback");
   await page.click("form button");

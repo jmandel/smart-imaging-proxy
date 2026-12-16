@@ -2,11 +2,29 @@
 
 Open $ORIGIN/client with the default clinical FHIR base, select Public app and choose Connect. Select sam-example. Expect four studies. Preview the chest CT and try a different series or instance. Select the brain MRI and chest X-ray from the study list. An optional robin-example grant returns an authorized empty list. The built-in viewer ID is shared and has no private developer console.
 
-For another sandbox, open $ORIGIN/client?iss=<URL-encoded-clinical-FHIR-base> or enter its clinical FHIR base. Choose Public app, Confidential app or Backend Services. In Client setup check the scopes, registration metadata and algorithm.
+Change server opens the reference sandbox, saved connections and a field for a new clinical FHIR base. Enter the base and choose Continue to client setup, or open $ORIGIN/client?iss=<URL-encoded-clinical-FHIR-base>. Choose Public app, Confidential app or Backend Services. Under Registration details check the scopes, registration metadata and algorithm.
 
 - For an existing registration enter its Client ID and choose Connect. For manual registration send the operator the exact redirect URI $ORIGIN/viewer for either interactive mode. For either signed mode supply the displayed public JWKS. Use a separate registration for each mode.
-- For dynamic registration leave Client ID empty and select Register dynamically to inspect the result first, or Register and connect. Discovery must advertise registration_endpoint. If absent use the operator’s manual process.
+- External servers default to Enter client ID. If SMART discovery advertises registration_endpoint, choose Dynamic registration, then Register client dynamically. Review the returned ID and choose Connect. The built-in reference sandbox can register signed clients and connect in one step.
 - For signed modes the browser generates a non-exportable test key in IndexedDB per clinical base, mode and algorithm. Use the same browser profile. After clearing storage or changing algorithms register the new public key. Use the service’s agreed patient ID and independent imaging ID for Backend Services.
 - The reference client prompts when a request goes to an origin other than the clinical FHIR origin. The choice applies to that request type and destination for the current connection. Browser clients require CORS for discovery, registration, token exchange, FHIR and WADO requests. The API requests panel shows browser-visible headers and redacted requests and responses, with up to 128 KiB of JSON or a list of DICOM part sizes and MIME types. The server stores redacted event summaries.
 
 The account chooser for the shared demo also offers Art for geometric test patterns. Backend Services offers Sam and Art in the patient selector. [Client registration over HTTP]($ORIGIN/guides/client.txt) and [private diagnostics]($ORIGIN/guides/debug.txt) describe the same services.
+
+
+## Save an external connection
+
+Use Save connection before attempting sign-in to keep a draft. The reference client automatically remembers external connections after successful registration or authorization. In Saved setups, choose a connection to open and edit it. Update connection saves edits. Duplicate starts a separate draft. Forget removes the local entry and leaves the server registration and signing key in place.
+
+A connection includes the FHIR base, access method, client ID, signing algorithm, scopes, imaging override and any backend test patient IDs. The browser keeps these locally. Reopening a connection does not sign in or restore trust choices. Use the original browser profile for signed clients.
+
+For a discovery check before registration, choose Check discovery only. See [server conformance reports]($ORIGIN/guides/checks.txt) for interrupted authorization and optional image checks.
+
+
+## Links that prefill setup
+
+- $ORIGIN/client?choose=1 opens the server picker. For a known server use $ORIGIN/client?iss=https%3A%2F%2Fehr.example.org%2Ffhir&mode=backend. Supported modes are patient, confidential and backend. Only pass synthetic patient IDs in patient and independentPatient for backend testing.
+- $ORIGIN/s/demo?mode=backend&name=Example%20app selects a registration method and suggests an app name.
+- $ORIGIN/setup?services=external-ehr,external-imaging&name=Example%20sandbox selects a combination of services. Other choices include external-authorization and archive.
+
+Encode query values. Use public information only. Opening a setup link leaves registration, saving and authorization to the user.

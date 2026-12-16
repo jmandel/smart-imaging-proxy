@@ -1,4 +1,3 @@
-import { SearchRoute } from "./routes";
 import { Admin } from "./admin";
 import { Footer } from "./footer";
 import { Edition, AccountMark } from "./art";
@@ -19,6 +18,7 @@ const fragment = new URLSearchParams(
   pathname === "/admin" ? "" : location.hash.slice(1),
 );
 const id = query.get("id");
+const suggestedName = query.get("name")?.trim().slice(0, 100);
 const credential = fragment.get("key");
 const debug = fragment.get("debug");
 if (debug) window.history.replaceState(null, "", pathname + search);
@@ -53,19 +53,60 @@ const clients = {
   },
 };
 type Method = keyof typeof clients;
-const presets: Record<string, string> = {
-  demo: "Images reference the EHR patient",
-  unified: "One FHIR base for records and images",
-  independent: "The imaging server uses a different patient ID",
-  mixed: "Studies are split across two imaging servers",
+
+const presets: Record<string, [string, string]> = {
+  demo: [
+    "Shared patient URL",
+    "Search the imaging server with Sam’s full clinical Patient URL.",
+  ],
+  unified: [
+    "One FHIR base",
+    "Search for sam-example at the same FHIR base that serves Sam’s patient record.",
+  ],
+  independent: [
+    "Separate patient IDs",
+    "Sam is sam-example on the clinical server and ris-987 on the imaging server.",
+  ],
+  mixed: [
+    "Two imaging servers",
+    "Search the first server with Sam’s clinical Patient URL and the second with ris-987.",
+  ],
 };
-function Client({ data: d }: { data: any }) {
+function Client({ data: initial }: { data: any }) {
+  const [d, setData] = useState(initial);
+  const [layouts] = useState(
+    () => new Map([[pathname.replace(/\/$/, ""), initial]]),
+  );
+  const current = new URL(d.base).pathname.split("/")[2];
   const { busy, error } = useApp();
   const methods: Method[] = d.clientTypes ?? Object.keys(clients);
-  const [method, setMethod] = useState<Method>(methods[0]);
+  const [method, setMethod] = useState<Method>(
+    () => methods.find((m) => m === query.get("mode")) ?? methods[0],
+  );
   const [secret, setSecret] = useState(debug);
   const backend = method === "backend";
   const signed = method !== "patient";
+
+  useEffect(() => {
+    if (!initial.topology) return;
+    function restore() {
+      const layout = layouts.get(location.pathname.replace(/\/$/, ""));
+      if (secret || useApp.getState().busy || !layout) return location.reload();
+      useApp.setState({ error: "" });
+      setData(layout);
+    }
+    window.addEventListener("popstate", restore);
+    return () => window.removeEventListener("popstate", restore);
+  }, [initial, layouts, secret]);
+  function chooseLayout(path: string) {
+    if (busy || path === new URL(d.base).pathname) return;
+    task(async () => {
+      const layout = layouts.get(path) ?? (await request(path + "/info"));
+      layouts.set(path, layout);
+      history.pushState(null, "", path);
+      setData(layout);
+    });
+  }
   if (secret)
     return (
       <Developer base={d.base} clinicalBase={d.clinicalBase} secret={secret} />
@@ -136,8 +177,38 @@ function Client({ data: d }: { data: any }) {
         {d.topology ? "Shared test environment" : "Sandbox for app developers"}
       </small>
       <h1>{d.name}</h1>
-      {d.topology && d.topology !== "anchored" && (
-        <p>{presets[pathname.split("/")[2]]}.</p>
+
+      {d.topology && (
+        <section className="layouts" aria-label="FHIR server layout">
+          <div className="row">
+            <h2>Server layout</h2>
+            <span>Register your app separately for each layout.</span>
+          </div>
+          <div className="layout-choices">
+            {Object.entries(presets).map(([id, [label]]) => (
+              <a
+                key={id}
+                href={"/s/" + id}
+                aria-current={id === current ? "page" : undefined}
+                onClick={(e) => {
+                  if (
+                    e.metaKey ||
+                    e.ctrlKey ||
+                    e.altKey ||
+                    e.shiftKey ||
+                    e.button !== 0
+                  )
+                    return;
+                  e.preventDefault();
+                  chooseLayout(e.currentTarget.pathname);
+                }}
+              >
+                {label}
+              </a>
+            ))}
+          </div>
+          <p aria-live="polite">{presets[current]?.[1]}</p>
+        </section>
       )}
       <section className="card discovery">
         <div className="row">
@@ -150,7 +221,7 @@ function Client({ data: d }: { data: any }) {
             SMART configuration ↗
           </a>
         </div>
-        <Copy value={d.clinicalBase} />
+        <Copy key={d.clinicalBase} value={d.clinicalBase} />
         <p className="hint">Use this URL to start SMART discovery.</p>
       </section>
       <a className="mobile-trial" href={clientUrl}>
@@ -262,7 +333,11 @@ function Client({ data: d }: { data: any }) {
                 <form onSubmit={register}>
                   <label>
                     App name
-                    <input name="name" defaultValue="My imaging app" required />
+                    <input
+                      name="name"
+                      defaultValue={suggestedName || "My imaging app"}
+                      required
+                    />
                   </label>
                   {!backend && (
                     <label>
@@ -338,7 +413,7 @@ function Client({ data: d }: { data: any }) {
               <div className="account">
                 <AccountMark kind="art" />
                 <b>Art · {d.artPatient}</b>
-                <span>Geometric test patterns · CT, MR, X-ray and RGB</span>
+                <span>CT, MR, X‑ray and RGB patterns</span>
               </div>
             )}
             {d.empty && !backend && (
@@ -404,29 +479,6 @@ function Client({ data: d }: { data: any }) {
         </aside>
       </div>
       <Reading />
-      {d.topology && (
-        <details className="card">
-          <summary>More tests</summary>
-          <p>
-            Start at the clinical FHIR base in each example. Follow discovery to
-            find where to search for Sam’s studies. Each example needs its own
-            app registration.
-          </p>
-          {Object.entries(presets).map(([id, name]) => (
-            <a
-              className="item layout-option"
-              key={id}
-              href={"/s/" + id}
-              aria-current={pathname === "/s/" + id ? "page" : undefined}
-            >
-              <span>
-                {name} {pathname === "/s/" + id ? "· Current" : "→"}
-              </span>
-              <SearchRoute id={id} />
-            </a>
-          ))}
-        </details>
-      )}
     </>
   );
 }
@@ -521,7 +573,9 @@ function Setup({ data: d }: { data?: any }) {
             <input
               name="name"
               required={mode !== "complete"}
-              defaultValue={d?.name || "My imaging sandbox"}
+              defaultValue={
+                d?.name || (!d && suggestedName) || "My imaging sandbox"
+              }
               placeholder="My sandbox"
               onFocus={(e) => {
                 if (!d && e.target.value === "My imaging sandbox")

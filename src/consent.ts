@@ -23,7 +23,7 @@ export function consent(
 ) {
   const nonce = crypto.randomUUID();
   const choice = (kind: keyof typeof icons, id: string, label: string) =>
-    `<button type="submit" name="patient" data-patient="${html(id)}" value="${html(id)}">${icons[kind]}<strong>${html(id)}</strong> <span>${label} →</span></button>`;
+    `<button type="submit" name="patient" data-patient="${html(id)}" value="${html(id)}">${icons[kind]}<strong>${html(id)}</strong> <span>${label}</span></button>`;
   return new Response(
     `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -41,7 +41,7 @@ export function consent(
 <form method="post" action="${html(config.base)}/authorize">
 <input type="hidden" name="request" value="${requestId}">
 ${choice("patient", config.patient, config.artPatient ? "CT, MRI and chest X-rays" : "With studies")}
-${config.artPatient ? choice("art", config.artPatient, "Geometric test patterns · CT, MR, X-ray and RGB") : ""}
+${config.artPatient ? choice("art", config.artPatient, "CT, MR, X‑ray and RGB patterns") : ""}
 ${config.empty ? choice("empty", config.empty, "No studies (optional test)") : ""}
 ${config.guardian ? choice("guardian", config.guardian, "Guardian for " + html(config.patient)) : ""}
 <button type="submit" name="cancel" value="1">Cancel</button>
