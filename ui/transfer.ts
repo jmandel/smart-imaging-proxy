@@ -11,12 +11,14 @@ export const variants = {
   compressed: ask(rle),
   weighted: ask(explicit) + "; q=0.4, " + ask(rle) + "; q=1",
   reverse: ask(explicit) + "; q=1, " + ask(rle) + "; q=0.4",
+  jpeg: ask("1.2.840.10008.1.2.4.90"),
   lossy: ask("1.2.840.10008.1.2.4.91"),
   unsupported: ask("2.25.272915174579311383912180526080634316642"),
   excluded: ask(explicit) + "; q=0, " + ask(rle) + "; q=0",
 };
 export type Variant = keyof typeof variants;
 export const titles: Record<Variant, string> = {
+  jpeg: "JPEG 2000 Lossless",
   lossy: "JPEG 2000 and lossy derivation",
   default: "Default transfer syntax",
   native: "Explicit uncompressed",
@@ -29,9 +31,13 @@ export const titles: Record<Variant, string> = {
 export function expectedRefusal(status: number, operation: string) {
   return (
     status === 406 &&
-    [titles.excluded, titles.unsupported, titles.lossy, titles.compressed].some(
-      (title) => operation === "WADO-RS · " + title,
-    )
+    [
+      titles.excluded,
+      titles.unsupported,
+      titles.jpeg,
+      titles.lossy,
+      titles.compressed,
+    ].some((title) => operation === "WADO-RS · " + title)
   );
 }
 export const evidenceKey = (url: string, accept: string) => url + "\n" + accept;

@@ -10,6 +10,7 @@
     "probe": "bun public/examples/imaging-check.mjs"
   },
   "dependencies": {
+    "@cornerstonejs/codec-openjpeg": "^1.3.6",
     "dicom-parser": "^1.8.21",
     "fast-png": "^8.0.0",
     "jose": "^6.3.1",

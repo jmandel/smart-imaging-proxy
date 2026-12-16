@@ -287,3 +287,50 @@ test("text report only covers the requesting registration and chosen grant", asy
   ).toBeNull();
   expect((await a.report("report=unknown")).status).toBe(400);
 });
+
+test("ordinary _count pages keep Endpoint includes, totals, filters and access", async () => {
+  const a = await client(),
+    b = await client();
+  for (const count of [1, 2, 3, 10]) {
+    const ids = new Set<string>();
+    let url = search + "&_count=" + count;
+    let pages = 0;
+    do {
+      const response = await a.get(url);
+      expect(response.status).toBe(200);
+      expect(marker(response)).toBeNull();
+      const bundle = await response.json();
+      expect(bundle.total).toBe(4);
+      const matches = bundle.entry.filter(
+        (e: any) => e.search.mode === "match",
+      );
+      expect(matches).toHaveLength(Math.min(count, 4 - ids.size));
+      expect(bundle.entry).toHaveLength(2 * matches.length);
+      for (const { resource } of matches) {
+        expect(ids.has(resource.id)).toBe(false);
+        ids.add(resource.id);
+        expect(
+          bundle.entry.some(
+            (e: any) => e.fullUrl === resource.endpoint[0].reference,
+          ),
+        ).toBe(true);
+      }
+      url = bundle.link.find((l: any) => l.relation === "next")?.url;
+      if (url) {
+        expect((await b.get(url)).status).toBe(403);
+        expect(
+          (await a.get(url.replace("_count=" + count, "_count=9"))).status,
+        ).toBe(403);
+      }
+      pages++;
+    } while (url && pages < 6);
+    expect(ids.size).toBe(4);
+    expect(pages).toBe(Math.ceil(4 / count));
+  }
+  expect(await (await a.get(search + "&_count=0")).json()).toMatchObject({
+    total: 4,
+    entry: [],
+  });
+  for (const suffix of ["-1", "abc", "1&_count=1"])
+    expect((await a.get(search + "&_count=" + suffix)).status).toBe(400);
+});

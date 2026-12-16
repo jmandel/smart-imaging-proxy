@@ -286,7 +286,9 @@ export function connectionReport(): Snapshot {
     const f = s.spot[i];
     const area = p.variant
       ? "Transfer syntax negotiation"
-      : p.title === "Updated since" || p.title === "Study UID search"
+      : p.pagination ||
+          p.title === "Updated since" ||
+          p.title === "Study UID search"
         ? "FHIR"
         : "DICOMweb";
     const skip =
@@ -313,22 +315,26 @@ export function connectionReport(): Snapshot {
       (f?.source === "Skipped" && f.review) ||
       (!f && !p.prior && !s.checking && s.planned > 0) ||
       (!s.connected && !released.length);
-    const result = unverified
-      ? "Unverified"
-      : skip
-        ? "Not applicable"
-        : !(f || p.prior)
-          ? "Ready"
-          : (f?.problem ??
-            p.prior?.problem ??
-            ((f?.review ?? p.prior?.review) ? "Review" : "Passed"));
+    const result =
+      f?.notExercised || (p.pagination && p.skip)
+        ? "Not exercised"
+        : unverified
+          ? "Unverified"
+          : skip
+            ? "Not applicable"
+            : !(f || p.prior)
+              ? "Ready"
+              : (f?.problem ??
+                p.prior?.problem ??
+                ((f?.review ?? p.prior?.review) ? "Review" : "Passed"));
     observed(
       row(
         area,
         p.title,
         result,
         detail,
-        p.variant && ["compressed", "lossy"].includes(p.variant)
+        p.pagination ||
+          (p.variant && ["compressed", "lossy", "jpeg"].includes(p.variant))
           ? "Check"
           : p.recommended
             ? "SHOULD"

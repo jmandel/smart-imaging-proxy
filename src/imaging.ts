@@ -1,3 +1,4 @@
+import { codec, jpeg2000, lossless, general } from "./jpeg2000";
 import { compressInstance, RLE } from "./rle";
 import { representation } from "./dicom-responses";
 import { consume } from "./diagnostics";
@@ -322,25 +323,40 @@ async function search(url: URL, c: Config, g: Grant) {
   // Bind continuations to the exact query and grant. A one-use paging
   // condition applies to the entire result set, even after its counter clears.
   const query = new URL(url);
+  const count = params.get("_count");
+  if (
+    count !== null &&
+    (params.getAll("_count").length !== 1 ||
+      !/^\d+$/.test(count) ||
+      !Number.isSafeInteger(Number(count)))
+  )
+    return error(400, "invalid", "Use one nonnegative integer for _count.");
   const cursor = params.get("_cursor");
   query.searchParams.delete("_cursor");
   let offset = 0;
+  let signatureMode: "page" | undefined;
   if (cursor !== null) {
     const [index, signature] = cursor.split(":");
     offset = Number(index);
     if (
-      !c.diagnosticBase ||
+      c.diagnosticBase &&
+      validContext(signature || "", c, g, "forced:" + offset + ":" + query.href)
+    )
+      signatureMode = "page";
+    if (
+      (!c.diagnosticBase && !Number(count)) ||
       params.getAll("_cursor").length !== 1 ||
       cursor !== offset + ":" + signature ||
       !Number.isSafeInteger(offset) ||
       offset < 1 ||
       !signature ||
-      !validContext(signature, c, g, "page:" + offset + ":" + query.href)
+      (!signatureMode &&
+        !validContext(signature, c, g, "page:" + offset + ":" + query.href))
     )
       return forbidden(c, "Invalid or expired search continuation.");
   }
   const effect = offset
-    ? "page"
+    ? signatureMode
     : c.diagnosticBase
       ? consume(c.diagnosticBase, g.client_id, "search")
       : undefined;
@@ -441,15 +457,20 @@ async function search(url: URL, c: Config, g: Grant) {
     );
   }
   const total = entry.length / 2;
-  if (effect === "page" && offset + 1 < total) {
-    const index = offset + 1;
-    const signature = studyContext(c, g, "page:" + index + ":" + query.href);
+  const limit = count === null ? total : Number(count);
+  const size = effect === "page" ? Math.min(1, limit) : limit;
+  if (size && offset + size < total) {
+    const index = offset + size;
+    const signature = studyContext(
+      c,
+      g,
+      (effect === "page" ? "forced:" : "page:") + index + ":" + query.href,
+    );
     query.searchParams.set("_cursor", index + ":" + signature);
     bundle.link.push({ relation: "next", url: query.href });
   }
   // Each match and its included Endpoint must travel together.
-  const page =
-    effect === "page" ? entry.slice(2 * offset, 2 * offset + 2) : entry;
+  const page = entry.slice(2 * offset, 2 * (offset + size));
   return marked(fhir({ ...bundle, total, entry: page }), "search", effect);
 }
 
@@ -559,11 +580,16 @@ async function retrieve(path: string, req: Request, c: Config, g: Grant) {
         ? "application/octet-stream"
         : "application/dicom"
       : undefined;
-  const native = qualityFor(accept, media, part);
-  const compressed =
-    !operation && !c.archive ? qualityFor(accept, media, part, RLE) : 0;
-  const transfer = compressed > native ? RLE : EVRLE;
-  if (!native && !compressed)
+  const choices =
+    !operation && !c.archive ? [EVRLE, RLE, lossless, general] : [EVRLE];
+  const best = choices
+    .map((transfer) => ({
+      transfer,
+      q: qualityFor(accept, media, part, transfer),
+    }))
+    .sort((a, b) => b.q - a.q)[0];
+  const transfer = best.transfer;
+  if (!best.q)
     return error(
       406,
       "not-supported",
@@ -597,6 +623,8 @@ async function retrieve(path: string, req: Request, c: Config, g: Grant) {
       "retrieval",
       effect === "partial" ? undefined : effect,
     );
+  const jp =
+    transfer === lossless || transfer === general ? await codec() : undefined;
   const partial = effect === "partial" && files.length > 1;
   const content = (partial ? files.slice(0, -1) : files).flatMap((file) => [
     "--" +
@@ -604,7 +632,11 @@ async function retrieve(path: string, req: Request, c: Config, g: Grant) {
       "\r\nContent-Type: application/dicom; transfer-syntax=" +
       transfer +
       "\r\n\r\n",
-    transfer === RLE ? compressInstance(file) : file,
+    jp
+      ? jpeg2000(file, transfer, jp)
+      : transfer === RLE
+        ? compressInstance(file)
+        : file,
     "\r\n",
   ]);
   return marked(

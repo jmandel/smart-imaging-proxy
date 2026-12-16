@@ -140,5 +140,53 @@ test("observed instance supports optional checks and repeat plans send no duplic
     },
     (r) => (rows = r),
   );
-  expect(rows.every((r) => r.source === "Reused")).toBe(true);
+  expect(rows.every((r) => r.source === "Reused" || r.notExercised)).toBe(true);
+});
+
+test("pagination follows opaque links and catches duplicates, loops and missing matches", async () => {
+  const targets = [target, { ...target, uid: "9.23" }];
+  async function check(second: string, next?: string) {
+    const known = new Map<string, Evidence>();
+    const plan = planChecks(targets, known).filter((c) => c.paging);
+    let result: CheckFinding[] = [];
+    await runRetrievalChecks(
+      plan,
+      known,
+      async (url) => {
+        const first = new URL(url).searchParams.get("_count") === "1";
+        if (!first) expect(url).toBe("https://fhir.example/r4/page?opaque=abc");
+        return Response.json({
+          resourceType: "Bundle",
+          type: "searchset",
+          entry: [
+            {
+              resource: {
+                resourceType: "ImagingStudy",
+                identifier: [
+                  {
+                    system: "urn:dicom:uid",
+                    value: "urn:oid:" + (first ? target.uid : second),
+                  },
+                ],
+              },
+            },
+            {
+              resource: { resourceType: "Endpoint" },
+              search: { mode: "include" },
+            },
+          ],
+          link:
+            first && next
+              ? [{ relation: "next", url: next === "loop" ? url : next }]
+              : [],
+        });
+      },
+      (rows) => (result = rows),
+    );
+    return result[0];
+  }
+  expect((await check("9.23", "page?opaque=abc")).requests).toBe(2);
+  expect((await check("9.22", "page?opaque=abc")).review).toBe(true);
+  expect((await check("9.23", "loop")).review).toBe(true);
+  expect((await check("9.23")).review).toBe(true);
 });

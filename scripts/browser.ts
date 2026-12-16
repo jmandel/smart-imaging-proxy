@@ -135,6 +135,9 @@ async function checkReport(page: Page, total: number) {
     "File meta information",
     "Transfer syntax",
     "Standard transfer syntax",
+    "Pagination",
+    "JPEG 2000 Lossless",
+    "JPEG 2000 and lossy derivation",
     "Default transfer syntax",
     "Explicit uncompressed",
     "RLE Lossless",
@@ -149,10 +152,11 @@ async function checkReport(page: Page, total: number) {
       title,
     );
   assert.ok(report.includes("Decoded pixels match"), report);
+  if (total === 4) assert.ok(report.includes("distinct studies"), report);
   assert.ok(report.includes(total + " released stud"));
   assert.equal(
     await page.$(
-      'tr[data-result]:not([data-result="Passed"],[data-result="Not applicable"])',
+      'tr[data-result]:not([data-result="Passed"],[data-result="Not applicable"],[data-result="Not exercised"])',
     ),
     null,
     report,

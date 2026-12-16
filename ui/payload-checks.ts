@@ -16,6 +16,7 @@ export const outcomes = [
   "Unsupported",
   "Unavailable",
   "Invalid response",
+  "Not exercised",
 ] as const;
 export type Result = (typeof outcomes)[number];
 export type Row = {
@@ -250,21 +251,22 @@ export function fhirChecks(
     !!entries.length,
   );
   const links = list(bundle.link).filter((l) => l?.relation === "next");
-  test(
-    "Pagination",
-    links.length > 1 ||
-      links.some(
-        (l) =>
-          typeof l.url !== "string" ||
-          !l.url ||
-          !URL.canParse(l.url, patientUrl),
-      )
-      ? "Expected one usable next link per nonfinal page."
-      : undefined,
-    "The page advertises one usable next link.",
-    "Check",
-    !!links.length,
-  );
+  if (links.length)
+    test(
+      "Next link",
+      links.length > 1 ||
+        links.some(
+          (l) =>
+            typeof l.url !== "string" ||
+            !l.url ||
+            !URL.canParse(l.url, patientUrl),
+        )
+        ? "Expected one usable next link per nonfinal page."
+        : undefined,
+      "The page advertises one usable next link.",
+      "Check",
+      !!links.length,
+    );
   const problems = new Map<string, string>();
   const mark = (name: string, index: number, reason: string) => {
     if (!problems.has(name))

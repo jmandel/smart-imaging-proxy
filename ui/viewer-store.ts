@@ -1053,6 +1053,7 @@ export function plannedChecks() {
     title: c.title,
     recommended: c.recommended,
     skip: c.skip,
+    pagination: !!c.paging,
     variant: c.variant,
     prior: c.address
       ? evidence.get(c.variant ? evidenceKey(c.address, c.accept!) : c.address)

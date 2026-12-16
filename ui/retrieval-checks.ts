@@ -29,6 +29,8 @@ type Outcome = Pick<Finding, "detail" | "review"> & {
     methods: string[];
   };
   notApplicable?: boolean;
+  notExercised?: boolean;
+  requests?: number;
   inconclusive?: boolean;
   problem?: "Unsupported" | "Invalid response" | "Unavailable";
   metrics?: {
@@ -191,6 +193,7 @@ type Check = {
   instanceUid?: string;
 
   studyUid?: string;
+  paging?: Set<string>;
 };
 export type Evidence = Outcome & { requestId?: string; status: number };
 export type Target = {
@@ -308,8 +311,12 @@ export function planChecks(
     size > 1 && size <= 64 ? size : size === 1 ? 65 : size || Infinity;
   // Use one request per patient and imaging server. When possible, split
   // observed update times so a server that always returns zero cannot pass.
+  const inventories = new Map<string, Set<string>>();
   const ranges = new Map<string, { first: number; last: number }>();
   for (const t of targets) {
+    const scope = JSON.stringify([t.imaging, t.patient]);
+    if (!inventories.has(scope)) inventories.set(scope, new Set());
+    if (t.uid) inventories.get(scope)!.add(t.uid);
     const time = Date.parse(t.lastUpdated ?? "");
     if (!Number.isFinite(time)) continue;
     const key = JSON.stringify([t.imaging, t.patient]);
@@ -339,6 +346,19 @@ export function planChecks(
         ...params,
         _include: "ImagingStudy:endpoint",
       });
+    const paging = inventories.get(scope)!;
+    offer(scope + "pages", {
+      title: "Pagination",
+      sample:
+        origins.size > 1 ? "Server " + ([...origins].indexOf(imaging) + 1) : "",
+      paging,
+      accept: json,
+      ...(paging.size > 1
+        ? { address: search({ _count: "1" }) }
+        : {
+            skip: "At least two distinct studies on this server are needed to exercise a next link.",
+          }),
+    });
     const range = ranges.get(scope);
     const split = range && range.last - range.first >= 2000;
     const threshold = split
@@ -493,7 +513,10 @@ export function planChecks(
           variant,
           title: titles[variant],
           accept: variants[variant],
-          imageOf: variant === "lossy" ? check.address : undefined,
+          imageOf:
+            variant === "lossy" || variant === "jpeg"
+              ? check.address
+              : undefined,
         });
     }
     if (check.metadata)
@@ -590,6 +613,63 @@ async function execute(c: Check, get: FetchCheck): Promise<Evidence> {
   }
   try {
     const bytes = await read(response);
+    if (bytes && (c.variant === "jpeg" || c.variant === "lossy")) {
+      const part = multipart(
+        bytes,
+        response.headers.get("content-type") || "",
+      )[0];
+      const d = parseDicom(part.bytes);
+      const fragment = d.elements.x7fe00010?.fragments?.[0];
+      const stream =
+        fragment &&
+        part.bytes.subarray(
+          fragment.position,
+          fragment.position + fragment.length,
+        );
+      if (
+        !stream ||
+        stream.length < 6 ||
+        stream[0] !== 255 ||
+        stream[1] !== 79 ||
+        stream[2] !== 255 ||
+        stream[3] !== 81
+      )
+        return {
+          status,
+          requestId,
+          ...review(
+            "Expected encapsulated JPEG 2000 pixel data with SOC and SIZ markers.",
+          ),
+        };
+      if (c.variant === "jpeg") {
+        // Inspect the main COD marker. Tile overrides and quantization are
+        // outside this header check. The server tests also decode the files.
+        let p = 2;
+        while (
+          p + 4 <= stream.length &&
+          stream[p] === 255 &&
+          ![82, 144].includes(stream[p + 1])
+        ) {
+          p += 2 + stream[p + 2] * 256 + stream[p + 3];
+        }
+        if (stream[p + 1] !== 82 || p + 14 > stream.length)
+          return {
+            status,
+            requestId,
+            ...inconclusive(
+              "Could not inspect the main JPEG 2000 coding style.",
+            ),
+          };
+        if (stream[p + 13] !== 1)
+          return {
+            status,
+            requestId,
+            ...review(
+              "The lossless transfer syntax requires a reversible wavelet transform.",
+            ),
+          };
+      }
+    }
     if (bytes && c.variant === "lossy")
       return {
         status,
@@ -631,6 +711,8 @@ async function execute(c: Check, get: FetchCheck): Promise<Evidence> {
 }
 export type CheckFinding = Finding & {
   notApplicable?: boolean;
+  notExercised?: boolean;
+  requests?: number;
   inconclusive?: boolean;
   problem?: "Unsupported" | "Invalid response" | "Unavailable";
   recommended?: boolean;
@@ -651,6 +733,7 @@ export async function runRetrievalChecks(
         title,
         recommended,
         source: "Skipped",
+        notExercised: !!check.paging,
         inconclusive: !!imageOf,
         detail:
           check.skip ??
@@ -666,7 +749,11 @@ export async function runRetrievalChecks(
       previous.accepted !== anySyntax
         ? undefined
         : previous;
-    const raw = prior ?? (await execute(check, get));
+    const raw =
+      prior ??
+      (check.paging
+        ? await pageThrough(check, check.paging, get)
+        : await execute(check, get));
     known.set(key, raw);
     const result = check.variant
       ? verdict(check.variant, address, raw, known)
@@ -690,6 +777,8 @@ export async function runRetrievalChecks(
       recommended,
       source: prior ? "Reused" : "Requested",
       requestId: result.requestId,
+      requests: result.requests,
+      notExercised: result.notExercised,
       notApplicable: result.notApplicable,
       review: result.review,
       problem: result.problem,
@@ -835,13 +924,13 @@ function verdict(
       return invalid(
         "This syntax was returned for the wildcard request but rejected when requested explicitly.",
       );
-    if (v === "compressed" || v === "lossy")
+    if (v === "compressed" || v === "lossy" || v === "jpeg")
       return {
         ...pass(
-          (v === "lossy" ? "JPEG 2000" : "RLE Lossless") +
+          (v === "compressed" ? "RLE Lossless" : "JPEG 2000") +
             " was declined. This codec is optional.",
         ),
-        notApplicable: true,
+        notExercised: true,
       };
     if (v === "default" || v === "native") {
       if (
@@ -910,6 +999,13 @@ function verdict(
       received + "Expected uncompressed Explicit VR Little Endian.",
     );
   }
+  if (v === "jpeg") {
+    if (got !== "1.2.840.10008.1.2.4.90")
+      return invalid(received + "Only JPEG 2000 Lossless was accepted.");
+    return pass(
+      "The JPEG 2000 Lossless transfer syntax and original SOP Instance UID match. The codestream has a reversible wavelet transform.",
+    );
+  }
   if (v === "compressed") {
     if (got !== rle)
       return invalid(received + "Only RLE Lossless was accepted.");
@@ -942,4 +1038,104 @@ function verdict(
       received +
       "The preferred syntax was declined separately, so the fallback applies.",
   );
+}
+
+// Follow the supplied continuation verbatim, within the existing trust policy.
+// Only study matches count toward _count. Endpoint includes travel with them.
+async function pageThrough(
+  check: Check,
+  inventory: Set<string>,
+  get: FetchCheck,
+): Promise<Evidence> {
+  const seen = new Set<string>(),
+    links = new Set<string>();
+  let address: string | undefined = check.address!;
+  for (let page = 1; ; page++) {
+    const current: string = address!;
+    links.add(current);
+    address = undefined;
+    const result = await execute(
+      {
+        ...check,
+        address: current,
+        inspect(bytes) {
+          const bundle = JSON.parse(new TextDecoder().decode(bytes));
+          const studies = searchResult(bytes);
+          if (studies.length !== 1)
+            return review(
+              "Page " +
+                page +
+                " returned " +
+                studies.length +
+                " study matches for _count=1. Included Endpoints do not count.",
+            );
+          const uid = studies[0].identifier
+            ?.find((i) => i.system === "urn:dicom:uid")
+            ?.value?.replace(/^urn:oid:/, "");
+          if (!uid)
+            return review(
+              "The paged study has no Study Instance UID to compare.",
+            );
+          if (seen.has(uid))
+            return review(
+              "Page " + page + " repeated a study from an earlier page.",
+            );
+          if (!inventory.has(uid))
+            return inconclusive(
+              "A study appeared outside the original results. Check whether the inventory changed.",
+            );
+          seen.add(uid);
+          const next = (bundle.link ?? []).filter(
+            (l: { relation: string }) => l.relation === "next",
+          );
+          if (next.length) {
+            if (
+              next.length !== 1 ||
+              typeof next[0].url !== "string" ||
+              !next[0].url
+            )
+              return review("Expected exactly one usable next link.");
+            const url = new URL(next[0].url, current);
+            if (
+              !["http:", "https:"].includes(url.protocol) ||
+              url.hash ||
+              url.username ||
+              url.password ||
+              links.has(url.href)
+            )
+              return review(
+                "Invalid or repeated next link on page " + page + ".",
+              );
+            address = url.href;
+          }
+          if (!address && seen.size < inventory.size)
+            return review(
+              "No next link after " +
+                page +
+                " of " +
+                inventory.size +
+                " studies. Check for omitted pages or changes in the original search.",
+            );
+          if (address && seen.size === inventory.size)
+            return review(
+              "A next link remains after all original matches were returned. Check for duplicates or inventory changes.",
+            );
+          return {
+            detail:
+              "_count=1 · " +
+              page +
+              " pages, " +
+              seen.size +
+              " distinct studies. " +
+              (address
+                ? "Stopped at the five-page sample limit."
+                : "All original matches accounted for. The last page has no next link."),
+          };
+        },
+      },
+      get,
+    );
+    if (result.review || result.inconclusive || !address || page === 5)
+      return { ...result, requests: page };
+  }
 }

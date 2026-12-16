@@ -82,7 +82,8 @@ test("negotiation validates actual pixels, optional codec refusal and both prefe
   expect(result("compressed").detail).toContain("byte for byte");
   expect(result("weighted").detail).toContain("Received RLE");
   expect(result("reverse").detail).toContain("Received Explicit");
-  expect(result("lossy").notApplicable).toBe(true);
+  expect(result("lossy").detail).toContain("New UID");
+  expect(result("jpeg").detail).toContain("reversible");
   for (const v of Object.keys(variants) as (keyof typeof variants)[])
     expect(result(v).review).toBeFalsy();
 });
@@ -101,7 +102,7 @@ test("fallback when a codec is unavailable and uncertainty for lossy-only except
       : get(url, accept === variants.weighted ? variants.native : accept),
   );
   expect(fallback("weighted").detail).toContain("fallback applies");
-  expect(fallback("compressed").notApplicable).toBe(true);
+  expect(fallback("compressed").notExercised).toBe(true);
   const exception = await exercise((url, accept) =>
     accept === variants.native
       ? Promise.resolve(new Response(null, { status: 406 }))
@@ -148,3 +149,67 @@ test("an unchanged UID with altered lossless pixels is detected", async () => {
   expect(result("compressed").problem).toBe("Invalid response");
   expect(result("compressed").detail).toContain("pixels differ");
 });
+
+test("JPEG 2000 frames decode across every built-in study and only lossy derivatives change UID", async () => {
+  const { parseDicom } = await import("dicom-parser");
+  const { codec, jpeg2000, lossless, general } =
+    await import("../src/jpeg2000");
+  const lib = await codec();
+  const Decoder = (
+    lib as unknown as {
+      J2KDecoder: new () => {
+        getEncodedBuffer(length: number): Uint8Array;
+        decode(): void;
+        getIsReversible(): boolean;
+        getDecodedBuffer(): Uint8Array;
+        delete(): void;
+      };
+    }
+  ).J2KDecoder;
+  for (const patient of [c.patient, c.artPatient!]) {
+    for (const study of releasedStudies(c, { ...grant, patient })) {
+      const files = [...study.bytes.values()];
+      const file = files[Math.floor(files.length / 2)];
+      const original = parseDicom(file);
+      for (const ts of [lossless, general]) {
+        const encoded = jpeg2000(file, ts, lib);
+        const dataset = parseDicom(encoded);
+        expect(dataset.string("x00020010")).toBe(ts);
+        expect(dataset.string("x00020003")).toBe(dataset.string("x00080018"));
+        expect(dataset.string("x0020000d")).toBe(study.uid);
+        const fragment = dataset.elements.x7fe00010.fragments![0];
+        const decoder = new Decoder();
+        try {
+          decoder
+            .getEncodedBuffer(fragment.length)
+            .set(
+              encoded.subarray(
+                fragment.position,
+                fragment.position + fragment.length,
+              ),
+            );
+          decoder.decode();
+          expect(decoder.getIsReversible()).toBe(ts === lossless);
+          if (ts === lossless) {
+            expect(dataset.string("x00080018")).toBe(
+              original.string("x00080018"),
+            );
+            expect(
+              Buffer.compare(decoder.getDecodedBuffer(), pixelBytes(file)!),
+            ).toBe(0);
+          } else {
+            expect(dataset.string("x00080018")).not.toBe(
+              original.string("x00080018"),
+            );
+            expect(dataset.string("x00282110")).toBe("01");
+            expect(dataset.floatString("x00282112")).toBeGreaterThan(0);
+            expect(dataset.string("x00282114")).toBe("ISO_15444_1");
+            expect(dataset.string("x00080008")).toStartWith("DERIVED");
+          }
+        } finally {
+          decoder.delete();
+        }
+      }
+    }
+  }
+}, 30000);

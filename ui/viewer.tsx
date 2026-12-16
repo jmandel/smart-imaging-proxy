@@ -1187,7 +1187,10 @@ function SandboxReport({ open }: { open: boolean }) {
   useEffect(() => {
     if (open && ready && !busy) void runChecks();
   }, [open, ready, busy]);
-  const sent = spot.filter((r) => r.source === "Requested").length;
+  const sent = spot.reduce(
+    (total, r) => total + (r.source === "Requested" ? (r.requests ?? 1) : 0),
+    0,
+  );
   const reused = spot.filter((r) => r.source === "Reused").length;
   const stopped =
     spot.length < planned ||

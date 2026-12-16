@@ -47,7 +47,7 @@ type Element = [
 const LONG_VRS = new Set(["OB", "OW"]);
 const ascii = new TextEncoder();
 /** PS3.5: a value has an even length, padded with a null for UI and a space for other text. */
-function encode([group, element, vr, value]: Element): Uint8Array {
+export function encode([group, element, vr, value]: Element): Uint8Array {
   const raw =
     typeof value === "string"
       ? ascii.encode(

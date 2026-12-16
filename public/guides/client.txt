@@ -104,3 +104,7 @@ Keep the instance URL and bearer fixed. Change only the Accept header. For examp
 The built-in studies default to uncompressed Explicit VR Little Endian (.1). They also support RLE Lossless (.5), generated from the same pixels on demand. The final request prefers RLE. Swap the weights to prefer uncompressed. Study and series retrieval support the same choices. With transfer-syntax=* the server chooses an encoding. Read the transfer-syntax parameter of each MIME part and compare it with (0002,0010) in that file.
 
 In the reference client, expand “Retrieve a series, instance or different encoding” to try RLE Lossless, preview the result and download the compressed file. External archives use their existing adapter and do not gain automatic RLE compression.
+
+For a JPEG 2000 file, use the same multipart Accept header with transfer-syntax=1.2.840.10008.1.2.4.90 for lossless or 1.2.840.10008.1.2.4.91 for the sandbox’s lossy derivative. The latter has a new SOP Instance UID and records its compression history. The .91 syntax also permits reversible encoding on other servers. The report requests both. The interactive preview supports native and RLE pixel data.
+
+For small search pages add &_count=1 to the ImagingStudy query. Follow each Bundle.link with relation next as supplied, using the same grant. The limit counts matching studies, so each page can also contain included Endpoint resources. Use _count=0 for the total alone.
