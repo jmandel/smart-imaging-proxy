@@ -993,7 +993,7 @@ form.organizer {
 }
 .layout-choices {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   grid-auto-rows: 1fr;
   gap: 0.45rem;
   margin-top: 0.65rem;
@@ -1022,6 +1022,9 @@ form.organizer {
   margin: 0.65rem 0 0;
 }
 @media (max-width: 760px) {
+  .layout-choices a:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
   .layout-choices {
     grid-template-columns: repeat(2, 1fr);
     font-size: 0.9rem;

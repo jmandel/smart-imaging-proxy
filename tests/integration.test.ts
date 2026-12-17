@@ -625,6 +625,7 @@ test("agent index links only to served guides and public presets", async () => {
     "unified",
     "independent",
     "mixed",
+    "varied",
   ]);
   expect(JSON.stringify(presets)).not.toContain(base.id);
   for (const item of presets) {

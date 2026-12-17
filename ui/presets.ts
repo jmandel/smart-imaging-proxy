@@ -15,6 +15,10 @@ export const presets: Record<string, [string, string]> = {
     "Two imaging servers",
     "Search the first server with Sam’s clinical Patient URL and the second with ris-987.",
   ],
+  varied: [
+    "Varied studies",
+    "Try reversed file order and series links. Choose Art for a study with projections and a multiframe color sequence.",
+  ],
 };
 
 export function sandboxTitle(id: string) {

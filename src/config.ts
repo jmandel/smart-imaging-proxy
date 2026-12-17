@@ -22,6 +22,7 @@ export interface Settings {
   empty?: string;
   enabled: boolean;
   artPatient?: string;
+  varied?: boolean;
   topology?: Config["topology"];
   imagingBase?: string;
   clinicalBase?: string;
@@ -61,6 +62,7 @@ export function config(base: string, s: Settings): Config {
     empty,
     contextSecret,
     artPatient: s.artPatient,
+    varied: s.varied,
     topology: topology ?? (!s.imagingBase && !archive ? "anchored" : undefined),
     archive,
     introspectionId,
@@ -303,6 +305,12 @@ export function openStore(path: string) {
       topology,
       ...(topology === "anchored" ? { artPatient: "art-example" } : {}),
     });
+  presets.set("varied", {
+    ...settings({ name: "Varied studies" }),
+    topology: "anchored",
+    artPatient: "art-example",
+    varied: true,
+  });
   return {
     inventory() {
       const rows = db

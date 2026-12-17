@@ -2,7 +2,11 @@ import { useRef, useState, useEffect } from "react";
 import { studyLabel, type StudyMetadata } from "./study-label";
 import { studyPreview } from "./inspect";
 
-type Result = { resource: StudyMetadata; imaging: string };
+type Result = {
+  resource: StudyMetadata;
+  imaging: string;
+  wrongPatient?: boolean;
+};
 function Label({
   result,
   index,
@@ -12,6 +16,14 @@ function Label({
   index: number;
   multiple: boolean;
 }) {
+  if (result.wrongPatient)
+    return (
+      <span className="study-label">
+        <span className="study-title">
+          Study {index + 1} · Patient reference unverified
+        </span>
+      </span>
+    );
   const { title, modalities, date, metadata, accession } = studyLabel(
     result.resource,
     index,
@@ -160,7 +172,9 @@ export function StudyPicker({
           </>
         )}
       </div>
-      <StudySource key={index} resource={selected.resource} />
+      {!selected.wrongPatient && (
+        <StudySource key={index} resource={selected.resource} />
+      )}
     </>
   );
 }

@@ -1,3 +1,4 @@
+import variedSample from "../data/varied.json";
 import { codec, jpeg2000, lossless, general } from "./jpeg2000";
 import { compressInstance, RLE } from "./rle";
 import { representation } from "./dicom-responses";
@@ -86,12 +87,14 @@ const [ct, mr, radiograph, followUp] = studies
   .slice(1)
   .map((s) => fixture(s as SyntheticStudy));
 const artworks = art.map(fixture);
+const variedStudy = fixture(variedSample);
 function catalog(
   alternate = false,
   topology?: Config["topology"],
   art = false,
+  varied = false,
 ) {
-  if (art) return artworks;
+  if (art) return varied ? [variedStudy, ...artworks] : artworks;
   if (alternate) return [radiograph, followUp];
   if (!topology) return [ct];
   return topology === "mixed" ? [ct, mr] : [ct, mr, radiograph, followUp];
@@ -100,8 +103,9 @@ export function summary(
   alternate = false,
   topology?: Config["topology"],
   art = false,
+  varied = false,
 ) {
-  return catalog(alternate, topology, art).map(
+  return catalog(alternate, topology, art, varied).map(
     ({ uid, description, series }) => ({
       uid,
       description,
@@ -246,6 +250,7 @@ export function releasedStudies(c: Config, g: Grant, patient = g.patient) {
     c.alternate,
     c.topology,
     !!c.artPatient && patient === c.artPatient,
+    c.varied,
   ).filter((study) => !restricted || study === ct);
 }
 
@@ -450,7 +455,23 @@ async function search(url: URL, c: Config, g: Grant) {
     entry.push(
       {
         fullUrl: base + "/ImagingStudy/" + selected.id,
-        resource: study,
+        resource:
+          c.varied &&
+          selected.uid !== variedStudy.uid &&
+          selected.series.length > 1
+            ? {
+                ...study,
+                description: undefined,
+                numberOfInstances: undefined,
+                numberOfSeries: undefined,
+                endpoint: undefined,
+                series: study.series.map((group) => ({
+                  ...group,
+                  numberOfInstances: undefined,
+                  endpoint: study.endpoint,
+                })),
+              }
+            : study,
         search: { mode: "match" },
       },
       { fullUrl: endpoint, resource: wado, search: { mode: "include" } },
@@ -524,13 +545,15 @@ async function retrieve(path: string, req: Request, c: Config, g: Grant) {
   if (path.startsWith("/wado/studies/"))
     return forbidden(c, "Missing study context prefix.");
   const route =
-    /^\/wado\/([^/]+)\/studies\/([^/]+)(?:\/series\/([^/]+)(?:\/instances\/([^/]+))?)?(?:\/(metadata|rendered|frames\/\d+))?$/.exec(
+    /^\/wado\/([^/]+)\/studies\/([^/]+)(?:\/series\/([^/]+)(?:\/instances\/([^/]+))?)?(?:\/(metadata|rendered|bulkdata|frames\/\d+))?$/.exec(
       path,
     );
   if (!route) return error(404, "not-found", "Unknown WADO-RS path.");
   const [, assertion, study, group, instance, operation] = route;
   const patient =
-    c.artPatient && artworks.some((a) => a.uid === study)
+    c.artPatient &&
+    (artworks.some((a) => a.uid === study) ||
+      (c.varied && study === variedStudy.uid))
       ? c.artPatient
       : c.patient;
   const denial = deniedReason(g, patient, c, "r");
@@ -549,11 +572,7 @@ async function retrieve(path: string, req: Request, c: Config, g: Grant) {
     .filter((i) => !instance || i.uid === instance);
   if (!objects.length)
     return error(404, "not-found", "No matching DICOM object.");
-  if (
-    operation &&
-    operation !== "metadata" &&
-    (!instance || !["rendered", "frames/1"].includes(operation))
-  )
+  if (operation && operation !== "metadata" && !instance)
     return error(
       404,
       "not-found",
@@ -581,7 +600,14 @@ async function retrieve(path: string, req: Request, c: Config, g: Grant) {
         : "application/dicom"
       : undefined;
   const choices =
-    !operation && !c.archive ? [EVRLE, RLE, lossless, general] : [EVRLE];
+    !operation &&
+    !c.archive &&
+    !(
+      study === variedStudy.uid &&
+      groups.some((g) => g.uid === variedStudy.series[1].uid)
+    )
+      ? [EVRLE, RLE, lossless, general]
+      : [EVRLE];
   const best = choices
     .map((transfer) => ({
       transfer,
@@ -613,12 +639,18 @@ async function retrieve(path: string, req: Request, c: Config, g: Grant) {
           instance,
         )
       : objects.map((i) => selected.bytes.get(i.uid)!);
+  if (c.varied && !operation) files.reverse();
   if (operation)
     return marked(
       await representation(
         files,
         c.base + "/wado/" + assertion + "/studies/" + study,
         media,
+        operation === "bulkdata"
+          ? "all"
+          : operation.startsWith("frames/")
+            ? Number(operation.slice(7))
+            : 1,
       ),
       "retrieval",
       effect === "partial" ? undefined : effect,

@@ -342,8 +342,19 @@ export const groups: Record<string, Entry[]> = {
       clinical,
     ],
     [
+      "Report accession",
+      "Compares typed accession identifiers (ACSN) on matched reports and studies only when both use the same identifier system.",
+      clinical,
+      field("identifier"),
+    ],
+    [
+      "Clinical report patient",
+      "Checks the subject of each active report against the clinical patient requested. Reports without a matching subject are excluded.",
+      clinical,
+    ],
+    [
       "DiagnosticReport links",
-      "Compares study UIDs referenced by clinical reports with the imaging search results. Visibility can differ between the two services.",
+      "Compares study UIDs and resource references supplied by clinical reports with the imaging search results. Visibility can differ between the two services.",
       clinical,
       field("identifier:dicomUid"),
     ],
@@ -441,6 +452,21 @@ export const groups: Record<string, Entry[]> = {
       "Compares DICOM Instance Number (0020,0013) with the FHIR instance number when the value can be represented.",
       field("series.instance.number"),
       search,
+    ],
+    [
+      "Multiframe pixel data",
+      "Checks uncompressed Explicit VR Little Endian RGB and monochrome objects against their frame count, dimensions, samples per pixel and bits allocated, allowing final padding.",
+      dicom("05", "8.1"),
+    ],
+    [
+      "Study date",
+      "Compares the calendar date in ImagingStudy.started before time zone conversion with DICOM Study Date (0008,0020) when both are available.",
+      field("started"),
+    ],
+    [
+      "Accession number",
+      "Checks whether the accession identifier in ImagingStudy agrees with DICOM Accession Number (0008,0050) when both are present.",
+      field("identifier"),
     ],
     [
       "Series modality",

@@ -1,7 +1,7 @@
 import { parseDicom, type DataSet } from "dicom-parser";
 import { encode } from "fast-png";
 
-// The bundled files are single-frame, uncompressed Explicit VR Little Endian.
+// The bundled files are uncompressed Explicit VR Little Endian.
 // Keep this deliberately separate from the external archive adapter.
 function pixels(d: DataSet) {
   const p = d.elements.x7fe00010;
@@ -25,7 +25,15 @@ function dataset(file: Uint8Array, studyUrl: string) {
           d.string("x0020000e") +
           "/instances/" +
           d.string("x00080018") +
-          "/frames/1",
+          (Number(d.string("x00280008")) > 1 ? "/bulkdata" : "/frames/1"),
+      };
+    } else if (vr === "AT") {
+      entries[tag] = {
+        vr,
+        Value: [
+          d.uint16(key, 0)!.toString(16).padStart(4, "0") +
+            d.uint16(key, 1)!.toString(16).padStart(4, "0"),
+        ],
       };
     } else if (vr === "US") {
       entries[tag] = {
@@ -89,6 +97,7 @@ export async function representation(
   files: Uint8Array[],
   studyUrl: string,
   media: string,
+  frame: number | "all" = 1,
 ) {
   const headers = {
     "Cache-Control": "no-store",
@@ -106,7 +115,23 @@ export async function representation(
     headers["Content-Type"] =
       'multipart/related; type="application/octet-stream"; boundary=' +
       boundary;
-    const raw = pixels(d);
+    const frames = Number(d.string("x00280008") || 1);
+    if (
+      frame !== "all" &&
+      (!Number.isSafeInteger(frame) || frame < 1 || frame > frames)
+    )
+      return new Response(null, { status: 404 });
+    const bytes = pixels(d);
+    const stride =
+      (d.uint16("x00280010")! *
+        d.uint16("x00280011")! *
+        d.uint16("x00280002")! *
+        d.uint16("x00280100")!) /
+      8;
+    const raw =
+      frame === "all"
+        ? bytes
+        : bytes.subarray((frame - 1) * stride, frame * stride);
     return new Response(
       new Blob([
         "--" + boundary + "\r\nContent-Type: application/octet-stream\r\n\r\n",

@@ -80,6 +80,29 @@ async function read(
   };
 }
 
+export function archiveDate(date: string, time: string, zone: string) {
+  if (!/^\d{8}$/.test(date)) return;
+  const day = date.slice(0, 4) + "-" + date.slice(4, 6) + "-" + date.slice(6);
+  const d = new Date(day);
+  if (!Number.isFinite(d.valueOf()) || !d.toISOString().startsWith(day)) return;
+  if (
+    !/^([01]\d|2[0-3])[0-5]\d[0-5]\d(?:\.\d{1,6})?$/.test(time) ||
+    !/^[-+](?:(?:0\d|1[0-3])[0-5]\d|1400)$/.test(zone)
+  )
+    return day;
+  return (
+    day +
+    "T" +
+    time.slice(0, 2) +
+    ":" +
+    time.slice(2, 4) +
+    ":" +
+    time.slice(4) +
+    zone.slice(0, 3) +
+    ":" +
+    zone.slice(3)
+  );
+}
 export async function inventory(
   a: Archive,
   onStatus?: (status: number) => void,
@@ -134,7 +157,11 @@ export async function inventory(
     id: a.study,
     description: text(rows[0], "00081030") || undefined,
     accession: text(rows[0], "00080050") || undefined,
-    started: undefined,
+    started: archiveDate(
+      text(rows[0], "00080020"),
+      text(rows[0], "00080030"),
+      text(rows[0], "00080201"),
+    ),
     series: [...groups.values()],
   };
 }

@@ -110,7 +110,9 @@ function details(base: string, s: Settings) {
     clinicalBase,
     sampleAuthorization: s.issuer ? undefined : base + "/authorize",
     artPatient: s.artPatient,
-    artStudies: s.artPatient ? summary(false, c.topology, true) : undefined,
+    artStudies: s.artPatient
+      ? summary(false, c.topology, true, c.varied)
+      : undefined,
     artSearch: s.artPatient
       ? imagingBase +
         "/ImagingStudy?" +

@@ -431,6 +431,18 @@ export function fhirChecks(
       mark("modality", i, "Expected a study modality coding with a code.");
     if (s.status === "entered-in-error") continue;
     const groups = list(s.series);
+    if (
+      groups.some(
+        (g) =>
+          g?.modality?.code &&
+          !modalities.some((m) => m?.code === g.modality.code),
+      )
+    )
+      mark(
+        "modality",
+        i,
+        "A series modality is missing from the study modality list.",
+      );
     const seriesIds = new Set(),
       instanceIds = new Set();
     let total = 0;

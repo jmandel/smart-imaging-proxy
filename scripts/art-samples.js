@@ -24,8 +24,7 @@ const samples = [
     "Scroll through the rotating strands. The stack contains 320 full-color sections.",
   ],
 ];
-const manifest = [],
-  cards = [];
+const manifest = [];
 for (const [o, key, caption] of samples) {
   const id = "art-example-" + key.toLowerCase() + "-v3",
     accession = "ART" + key.replace("-", ""),
@@ -102,13 +101,6 @@ for (const [o, key, caption] of samples) {
     }
   }
   await Bun.write("data/" + id + ".gz", gzipSync(Buffer.concat(chunks)));
-  cards.push({
-    depth: rgb
-      ? Math.floor(((o.depth + 0.5) * groups[0].frames.length) / 192)
-      : o.depth,
-    labels: study.series.map((s) => s.description),
-  });
   manifest.push(study);
 }
 await Bun.write("data/art.json", JSON.stringify(manifest, null, 2) + "\n");
-await Bun.write("ui/art-cards.json", JSON.stringify(cards, null, 2) + "\n");

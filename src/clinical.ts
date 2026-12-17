@@ -133,7 +133,14 @@ export function clinical(
               effectiveDateTime: study.started,
               issued,
               performer: [{ display: study.site }],
-              imagingStudy: [{ identifier: uid, display: study.description }],
+              imagingStudy: [
+                c.varied
+                  ? {
+                      reference: base + "/ImagingStudy/" + study.id,
+                      display: study.description,
+                    }
+                  : { identifier: uid, display: study.description },
+              ],
               code: { text: study.description },
               conclusion: report.impression,
               presentedForm: [
@@ -184,13 +191,24 @@ export function clinical(
         ),
       );
     }
+  const paged = c.varied && type === "DiagnosticReport";
+  const start = paged ? Number(q.get("_offset") || 0) : 0;
+  if (!Number.isSafeInteger(start) || start < 0) return fail(400);
+  const next = new URL(req.url);
+  next.searchParams.set("_offset", String(start + 2));
   return reply({
     resourceType: "Bundle",
+    link:
+      paged && start + 2 < resources.length
+        ? [{ relation: "next", url: next.href }]
+        : undefined,
     type: "searchset",
     total: resources.length,
-    entry: resources.map((resource) => ({
-      resource,
-      fullUrl: c.patientBase + "/" + type + "/" + resource.id,
-    })),
+    entry: (paged ? resources.slice(start, start + 2) : resources).map(
+      (resource) => ({
+        resource,
+        fullUrl: c.patientBase + "/" + type + "/" + resource.id,
+      }),
+    ),
   });
 }

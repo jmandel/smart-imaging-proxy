@@ -1,3 +1,4 @@
+import { reportMatch } from "./clinical-links";
 import { row, type Row } from "./payload-checks";
 import { fileChecks, plannedChecks, get } from "./viewer-store";
 import type { Snapshot } from "./report-data";
@@ -133,18 +134,28 @@ export function connectionReport(): Snapshot {
     (t) => t.resource.series?.filter((g) => t.endpoint(g)) ?? [],
   ).length;
   if (released.length) {
+    const missing = seriesOnly.reduce(
+      (n, t) =>
+        n + (t.resource.series?.filter((g) => !t.endpoint(g)).length ?? 0),
+      0,
+    );
     observed(
       row(
         "FHIR",
         "WADO-RS coverage",
-        inherited + direct ? "Passed" : "Review",
+        inherited + direct ? "Passed" : "Not exercised",
         inherited + direct
           ? released.length +
               " released studies. " +
               inherited +
               " series inherit a study link and " +
               direct +
-              " have a direct WADO-RS link."
+              " have a direct WADO-RS link." +
+              (missing
+                ? " " +
+                  missing +
+                  " more series have no retrieval link and may be metadata only."
+                : "")
           : "A study advertises retrieval without a series inventory.",
         "SHALL",
       ),
@@ -206,18 +217,77 @@ export function connectionReport(): Snapshot {
       ),
     );
   }
+  const accessions = s.reports.flatMap((r) =>
+    s.studies.flatMap((t) => {
+      if (!r.imagingStudy?.some?.((ref) => ref && reportMatch(ref, t, s.iss)))
+        return [];
+      return (Array.isArray(r.identifier) ? r.identifier : []).flatMap((id) => {
+        if (
+          !id?.system ||
+          !id.value ||
+          !id.type?.coding?.some?.(
+            (code: { code?: string }) => code?.code === "ACSN",
+          )
+        )
+          return [];
+        const other = t.resource.identifier?.filter(
+          (a) =>
+            a?.system === id.system &&
+            a.value &&
+            a.type?.coding?.some((c) => c.code === "ACSN"),
+        );
+        return other?.length
+          ? [
+              {
+                matches: other.some((a) => a.value === id.value),
+                id: r.traceId,
+              },
+            ]
+          : [];
+      });
+    }),
+  );
+  const differing = accessions.filter((a) => !a.matches);
+  if (s.reports.length)
+    observed(
+      row(
+        "FHIR",
+        "Report accession",
+        !accessions.length
+          ? "Not exercised"
+          : differing.length
+            ? "Review"
+            : "Passed",
+        !accessions.length
+          ? "No linked report and study supplied accession numbers in the same namespace."
+          : differing.length
+            ? differing.length +
+              " report accessions differ from their linked study. Check identifier systems and mappings."
+            : "Accession numbers agree across " +
+              accessions.length +
+              " report and study pairs.",
+      ),
+      (differing[0] ?? accessions[0])?.id,
+    );
   const refs = s.reports
     .flatMap((r) => (Array.isArray(r.imagingStudy) ? r.imagingStudy : []))
-    .filter(
-      (r) =>
-        r?.identifier?.system === "urn:dicom:uid" &&
-        typeof r.identifier.value === "string",
-    );
+    .filter((r) => r?.reference || r?.identifier?.system === "urn:dicom:uid");
   const matched = refs.filter((r) =>
-    s.studies.some(
-      (t) => t.uid && t.uid === r.identifier?.value?.replace(/^urn:oid:/, ""),
-    ),
+    s.studies.some((t) => reportMatch(r, t, s.iss)),
   ).length;
+  if (s.reports.length || s.reportMismatches)
+    observed(
+      row(
+        "FHIR",
+        "Clinical report patient",
+        s.reportMismatches ? "Review" : "Passed",
+        s.reportMismatches
+          ? s.reportMismatches +
+              " reports excluded because the subject was missing or different."
+          : "All returned active reports reference the requested clinical patient.",
+      ),
+      s.reportMismatchTrace ?? s.reports[0]?.traceId,
+    );
   if (refs.length || s.reportStatus)
     observed(
       row(
@@ -227,14 +297,18 @@ export function connectionReport(): Snapshot {
           ? "Unverified"
           : matched === refs.length
             ? "Passed"
-            : "Review",
+            : "Not exercised",
         s.reportStatus
-          ? "Optional clinical reports unavailable. Check DiagnosticReport permissions."
-          : `${matched} of ${refs.length} report references match visible study UIDs.` +
+          ? "Clinical report search incomplete. Inspect the request and granted permissions."
+          : matched +
+              " of " +
+              refs.length +
+              " report references match visible studies by UID or address." +
               (matched < refs.length
                 ? " Release policies can limit visibility."
                 : ""),
       ),
+      s.reports[0]?.traceId,
     );
   for (const c of s.calls
     .filter(
@@ -301,6 +375,24 @@ export function connectionReport(): Snapshot {
     const sum = (k: keyof (typeof metrics)[number]) =>
       metrics.reduce((n, m) => n + m[k], 0);
     const files = sum("files");
+    const multi = sum("multiframe");
+    observed(
+      row(
+        "DICOMweb",
+        "Multiframe pixel data",
+        !multi ? "Not exercised" : sum("badFrames") ? "Review" : "Passed",
+        !multi
+          ? "No supported uncompressed multiframe sample was retrieved."
+          : sum("badFrames")
+            ? sum("badFrames") +
+              " files have an inconsistent frame count or pixel data length."
+            : "Frame counts and pixel lengths agree in " +
+              multi +
+              " sampled files.",
+        "Check",
+        "DICOM files",
+      ),
+    );
     rows.push(
       row(
         "Transfer syntax negotiation",
@@ -329,6 +421,22 @@ export function connectionReport(): Snapshot {
         "(0020,0013)",
         "series.instance.number",
         "SHALL",
+      ],
+      [
+        "Study date",
+        sum("dates"),
+        sum("badDates"),
+        "(0008,0020)",
+        "ImagingStudy.started",
+        "Check",
+      ],
+      [
+        "Accession number",
+        sum("accessions"),
+        sum("badAccessions"),
+        "(0008,0050)",
+        "ImagingStudy.identifier",
+        "Check",
       ],
       [
         "Series modality",

@@ -152,11 +152,29 @@ async function checkReport(page: Page, total: number) {
     (e) => (e as HTMLElement).innerText,
   );
   await verifyCheckLinks(page, ".report-section tbody tr");
+  if (total === 5)
+    for (const title of [
+      "Multiframe pixel data",
+      "Report accession",
+      "Clinical report patient",
+      "DiagnosticReport links",
+      "Study date",
+      "Accession number",
+    ]) {
+      assert.ok(
+        await page.$$eval(
+          'tr[data-result="Passed"]',
+          (rs, title) => rs.some((r) => r.textContent?.startsWith(title)),
+          title,
+        ),
+        title,
+      );
+    }
   const rows = await page.$$eval(".report-section tbody tr", (rs) =>
     rs.map((r) => r.textContent!),
   );
   assert.ok(
-    rows.some((r) => r.includes("Full study") && r.includes("Reused")),
+    rows.some((r) => r.includes("Full study") && /Reused|Requested/i.test(r)),
     report,
   );
   for (const title of [
@@ -164,6 +182,8 @@ async function checkReport(page: Page, total: number) {
     "Backend imaging scope",
     "Series numbers",
     "Instance numbers",
+    "Study date",
+    "Accession number",
     "Series modality",
     "Study modality",
     "Patient search without _include",
@@ -281,7 +301,7 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
   if (mode !== "backend") {
     const choice = guardian
       ? 'button[data-patient="sam-guardian"]'
-      : id === "art"
+      : id === "art" || id === "varied"
         ? 'button[data-patient="art-example"]'
         : 'button[data-patient="sam-example"]';
     await ready(page, choice);
@@ -313,9 +333,46 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
     await page.waitForSelector(".clinical-report");
     assert.match(
       await page.$eval(".clinical-report", (e) => e.textContent!),
-      id === "art" ? /ARTCT05/ : /SYNSAM2024/,
+      id === "varied" ? /ARTMIX01/ : id === "art" ? /ARTCT05/ : /SYNSAM2024/,
     );
   } else assert.equal((await page.$$(".clinical-report")).length, 0);
+  if (id === "varied") {
+    assert.equal((await page.$$("#frame option")).length, 4);
+    assert.equal((await page.$$("#loaded-series option")).length, 2);
+    const values = await page.$$eval("#frame option", (els) =>
+      els.map((e) => e.textContent),
+    );
+    assert.match(values[0]!, /Projection · 1/);
+    assert.match(values[3]!, /Color sequence · 1/);
+    await page.select("#frame", "3");
+    await rendered(page);
+    const slider = await page.waitForSelector(
+      '[aria-label="Frame within instance"]',
+    );
+    const image = () => page.$eval("canvas#image", (el) => el.toDataURL());
+    const first = await image();
+    await slider!.focus();
+    await page.keyboard.press("End");
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('input[aria-label="Frame within instance"]')
+          ?.getAttribute("value") === "15",
+    );
+    await Bun.sleep(70);
+    assert.ok((await image()) !== first, "last frame differs from first");
+    await chooseStudy(page, 2);
+    await rendered(page);
+    assert.match(
+      await page.$eval(".clinical-report", (el) => el.textContent!),
+      /ARTMR02/,
+    );
+    await page.click("#whole-study");
+    await page.waitForFunction(
+      () => document.querySelectorAll("#frame option").length === 128,
+    );
+    await rendered(page);
+  }
   if (id === "art" && mode === "patient") {
     assert.deepEqual(
       await page.$$eval("#study-list .study-title", (nodes) =>
@@ -358,6 +415,11 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
       [3, 320],
     ]) {
       if (index) await chooseStudy(page, index);
+      if (count > 48) {
+        await page.waitForSelector("#whole-study:enabled");
+        assert.equal((await page.$$("#frame option")).length, 1);
+        await page.click("#whole-study");
+      }
       await page.waitForFunction(
         (n) => document.querySelectorAll("#frame option").length === n,
         {},
@@ -413,10 +475,17 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
       );
       await rendered(page);
     }
+    const initial = await page.$eval("select#frame", (el) => +el.value);
     await page.click('[aria-label="Next image"]');
-    assert.equal(await page.$eval("select#frame", (el) => el.value), "21");
+    assert.equal(
+      await page.$eval("select#frame", (el) => el.value),
+      String(initial + 1),
+    );
     await page.click('[aria-label="Previous image"]');
-    assert.equal(await page.$eval("select#frame", (el) => el.value), "20");
+    assert.equal(
+      await page.$eval("select#frame", (el) => el.value),
+      String(initial),
+    );
     await page.click(".retrieval summary");
     await page.select("#series", "0");
     await page.select("#instance", "0");
@@ -468,7 +537,7 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
     assert.equal(await page.$eval("input#client", (el) => el.value), "viewer");
     await page.click("#cancel-edit");
   }
-  if (!hosted) await checkReport(page, guardian ? 1 : 4);
+  if (!hosted) await checkReport(page, guardian ? 1 : id === "varied" ? 5 : 4);
   assert.deepEqual(errors, []);
   console.log(id, mode, "studies=" + studies.length, "image rendered");
 }
@@ -613,10 +682,19 @@ try {
         await other.stop();
       }
     }
-    for (const id of ["art", "demo", "unified", "independent", "mixed"]) {
-      for (const mode of id === "mixed"
-        ? ["patient", "confidential", "backend", "guardian"]
-        : ["patient", "confidential", "backend"]) {
+    for (const id of [
+      "varied",
+      "art",
+      "demo",
+      "unified",
+      "independent",
+      "mixed",
+    ]) {
+      for (const mode of id === "varied"
+        ? ["patient"]
+        : id === "mixed"
+          ? ["patient", "confidential", "backend", "guardian"]
+          : ["patient", "confidential", "backend"]) {
         const context = await browser.createBrowserContext();
         try {
           await smoke(await context.newPage(), server.url.origin, id, mode);

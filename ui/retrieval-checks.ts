@@ -45,6 +45,12 @@ type Outcome = Pick<Finding, "detail" | "review"> & {
     badSeriesNumbers: number;
     instanceNumbers: number;
     badInstanceNumbers: number;
+    accessions: number;
+    badAccessions: number;
+    multiframe: number;
+    badFrames: number;
+    dates: number;
+    badDates: number;
     modalities: number;
     badModalities: number;
     syntaxErrors: number;
@@ -70,6 +76,7 @@ export function compareInventory(
   study: string,
   groups: Group[],
   parsed?: ReturnType<typeof multipart>,
+  context?: { accession?: string; started?: string },
 ): Outcome {
   if (
     !/^multipart\/related\s*;/i.test(type) ||
@@ -88,6 +95,12 @@ export function compareInventory(
     badSeriesNumbers: 0,
     instanceNumbers: 0,
     badInstanceNumbers: 0,
+    accessions: 0,
+    badAccessions: 0,
+    multiframe: 0,
+    badFrames: 0,
+    dates: 0,
+    badDates: 0,
     modalities: 0,
     badModalities: 0,
   };
@@ -117,6 +130,46 @@ export function compareInventory(
       return review(
         "A Study Instance UID differs from the requested study. Check the archive mapping.",
       );
+    const accession = data.string("x00080050")?.trim(),
+      date = data.string("x00080020");
+    // A native multiframe file has one pixel element, padded once at the end.
+    const frames = Number(data.string("x00280008") || 1);
+    const px = data.elements.x7fe00010;
+    if (
+      frames !== 1 &&
+      px &&
+      data.string("x00020010") === explicit &&
+      ["RGB", "MONOCHROME1", "MONOCHROME2"].includes(
+        data.string("x00280004") || "",
+      )
+    ) {
+      comparisons.multiframe++;
+      const size = Math.ceil(
+        (frames *
+          data.uint16("x00280010")! *
+          data.uint16("x00280011")! *
+          data.uint16("x00280002")! *
+          data.uint16("x00280100")!) /
+          8,
+      );
+      if (
+        !Number.isSafeInteger(frames) ||
+        frames < 1 ||
+        !Number.isSafeInteger(size) ||
+        size <= 0 ||
+        size + (size % 2) !== px.length
+      )
+        comparisons.badFrames++;
+    }
+    if (context?.accession && accession) {
+      comparisons.accessions++;
+      if (accession !== context.accession) comparisons.badAccessions++;
+    }
+    if (context?.started && /^\d{4}-\d\d-\d\d/.test(context.started) && date) {
+      comparisons.dates++;
+      if (context.started.slice(0, 10).replaceAll("-", "") !== date)
+        comparisons.badDates++;
+    }
     const instance = data.string("x00080018"),
       sopClass = data.string("x00080016");
     if (
@@ -199,7 +252,7 @@ export function compareInventory(
 }
 
 const maxBytes = 128 * 1024 * 1024;
-async function read(response: Response) {
+export async function read(response: Response, limit = maxBytes) {
   const reader = response.body?.getReader();
   if (!reader) return new Uint8Array();
   const chunks: Uint8Array[] = [];
@@ -208,7 +261,7 @@ async function read(response: Response) {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.length;
-    if (size > maxBytes) {
+    if (size > limit) {
       void reader.cancel();
       return;
     }
@@ -242,6 +295,8 @@ type Check = {
 export type Evidence = Outcome & { requestId?: string; status: number };
 export type Target = {
   lastUpdated?: string;
+  accession?: string;
+  started?: string;
   imaging: string;
   patient: string;
   uid?: string;
@@ -551,7 +606,8 @@ export function planChecks(
           sample,
           address: root,
           accept: dicom,
-          inspect: (b, t) => compareInventory(b, t, uid, groups),
+          inspect: (b, t) =>
+            compareInventory(b, t, uid, groups, undefined, targets[i]),
           metadata: metadata(uid, groups),
         },
         weight(groups.reduce((n, g) => n + (g.instance?.length || 0), 0)),
@@ -572,7 +628,8 @@ export function planChecks(
           sample: label,
           address,
           accept: dicom,
-          inspect: (b, t) => compareInventory(b, t, uid, [group]),
+          inspect: (b, t) =>
+            compareInventory(b, t, uid, [group], undefined, targets[i]),
           metadata: metadata(uid, [group]),
         },
         weight(group.instance?.length ?? 0),
@@ -589,7 +646,14 @@ export function planChecks(
           address: url,
           accept: dicom,
           inspect: (b, t) =>
-            compareInventory(b, t, uid, [{ ...group, instance: [item] }]),
+            compareInventory(
+              b,
+              t,
+              uid,
+              [{ ...group, instance: [item] }],
+              undefined,
+              targets[i],
+            ),
         });
         // Keep the optional checks on the sampled instance.
         if (choices.get(route + "instance")?.check.address !== url) continue;

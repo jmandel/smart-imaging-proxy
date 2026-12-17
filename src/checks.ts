@@ -61,7 +61,7 @@ export function appFindings(
       e.method === "GET" &&
       e.path.includes("/wado/") &&
       e.path.includes("/studies/") &&
-      !/\/(metadata|rendered|frames)(\/|$)/.test(e.path),
+      !/\/(metadata|rendered|bulkdata|frames)(\/|$)/.test(e.path),
   );
   for (const second of layout === "mixed" ? [false, true] : [false]) {
     const relevant = searches.filter(
@@ -159,7 +159,7 @@ export function appFindings(
   const optional = events.filter(
     (e) =>
       e.path.includes("/wado/") &&
-      /\/(metadata|rendered|frames)(\/|$)/.test(e.path),
+      /\/(metadata|rendered|bulkdata|frames)(\/|$)/.test(e.path),
   );
   const declined = optional.findLast((e) =>
     [404, 405, 406, 501].includes(e.status),

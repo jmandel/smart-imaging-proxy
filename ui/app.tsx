@@ -174,10 +174,10 @@ function Client({ data: initial }: { data: any }) {
       <h1>{d.name}</h1>
 
       {d.topology && (
-        <section className="layouts" aria-label="FHIR server layout">
+        <section className="layouts" aria-label="Test environments">
           <div className="row">
-            <h2>Server layout</h2>
-            <span>Register your app separately for each layout.</span>
+            <h2>Test environments</h2>
+            <span>Register your app separately in each sandbox.</span>
           </div>
           <div className="layout-choices">
             {Object.entries(presets).map(([id, [label]]) => (

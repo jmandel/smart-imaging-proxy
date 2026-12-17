@@ -16,7 +16,10 @@ import {
 } from "./retrieval-checks";
 import { connection, saveConnection, registrationKey } from "./connections";
 import type { Finding } from "../src/checks";
-import artCards from "./art-cards.json";
+import { orderImages } from "./image-identity";
+import { patientMatches, type ReportRef } from "./clinical-links";
+import { studyLabel } from "./study-label";
+import { read as readLimited } from "./retrieval-checks";
 import { save, savedClient, privateLink } from "./saved";
 import { evidenceKey, variants } from "./transfer";
 import { inspectRequest, inspectResponse } from "./inspect";
@@ -66,8 +69,13 @@ type Study = Link &
     contained?: Endpoint[];
     series?: Series[];
   };
-type Report = {
-  imagingStudy?: { identifier?: { system: string; value: string } }[];
+export type Report = {
+  identifier?: Study["identifier"];
+  imagingStudy?: ReportRef[];
+  traceId?: string;
+  code?: { text?: string };
+  effectiveDateTime?: string;
+  status?: string;
   presentedForm?: { contentType: string; data?: string }[];
   conclusion?: string;
 };
@@ -135,7 +143,7 @@ export const labels = [
 const iss = query.get("iss") || demo;
 export const preset = (value: string) =>
   value.startsWith(location.origin + "/s/") &&
-  /^\/(demo|unified|independent|mixed)\/fhir\/?$/.test(
+  /^\/(demo|unified|independent|mixed|varied)\/fhir\/?$/.test(
     value.slice(location.origin.length + 2),
   );
 export const defaultClient = (iss: string, signed: boolean) =>
@@ -184,6 +192,17 @@ const initial = {
   usedOverride: false,
   connectionMode: "",
   reports: [] as Report[],
+  grantContext: [] as {
+    imaging: string;
+    patient: string;
+    scope?: string;
+    patientBase?: string;
+  }[],
+  reportMismatchTrace: undefined as string | undefined,
+  reportMismatches: 0,
+  partial: "",
+  frameIndex: 0,
+  previewOnly: false,
   reportStatus: "",
   debugLink: "",
   iss,
@@ -552,6 +571,9 @@ async function discover() {
     searchComplete: false,
     usedOverride: !!get().override,
     connectionMode: "",
+    grantContext: [],
+    reportMismatches: 0,
+    reportMismatchTrace: undefined,
     reports: [],
     reportStatus: "",
   });
@@ -882,6 +904,13 @@ async function exchange(params: Record<string, string>) {
   set({
     connected: true,
     tokenEndpoint: credentials.endpoint,
+    grantContext: searches.map((s) => ({
+      ...s,
+      patientBase: credentials.targets.find((t) => t.imaging === s.imaging)
+        ?.patientBase,
+    })),
+    reportMismatches: 0,
+    reportMismatchTrace: undefined,
     reports: [],
     reportStatus: "",
     connectionMode: credentials.backend
@@ -900,17 +929,46 @@ async function exchange(params: Record<string, string>) {
       )
   ) {
     try {
-      const res = await request(
-        credentials.iss.replace(/\/+$/, "") +
-          "/DiagnosticReport?" +
-          new URLSearchParams({ patient: grant.patient }),
-        { headers: authorize() },
-      );
-      const bundle = await res.json();
-      const reports = (bundle.entry ?? [])
-        .map((e: any) => e.resource)
-        .filter((r: any) => r?.resourceType === "DiagnosticReport");
-      set({ reports });
+      const clinical = credentials.iss.replace(/\/+$/, "");
+      let next: string | undefined =
+        clinical +
+        "/DiagnosticReport?" +
+        new URLSearchParams({ patient: grant.patient });
+      const visited = new Set<string>();
+      const reports: Report[] = [];
+      let mismatches = 0;
+      while (next && visited.size < 50 && !visited.has(next)) {
+        visited.add(next);
+        const res: Response = await request(next, { headers: authorize() });
+        const bundle = await res.json();
+        if (bundle.resourceType !== "Bundle") throw Error();
+        for (const { resource: r } of bundle.entry ?? []) {
+          if (
+            r?.resourceType !== "DiagnosticReport" ||
+            ["cancelled", "entered-in-error"].includes(r.status)
+          )
+            continue;
+          if (
+            !patientMatches(
+              r.subject?.reference,
+              clinical + "/Patient/" + grant.patient,
+              clinical,
+            )
+          ) {
+            mismatches++;
+            set({ reportMismatchTrace: get().calls.at(-1)?.traceId });
+            continue;
+          }
+          reports.push({ ...r, traceId: get().calls.at(-1)?.traceId });
+        }
+        const link: string | undefined = bundle.link?.find(
+          (l: { relation: string }) => l.relation === "next",
+        )?.url;
+        next = link ? new URL(link, next).href : undefined;
+        set({ reports: [...reports], reportMismatches: mismatches });
+      }
+      if (next)
+        set({ reportStatus: "Some report pages could not be checked." });
     } catch {
       set({
         reportStatus:
@@ -926,6 +984,9 @@ function imagingStudy(
   patient: string,
   resource: Study,
   bundle: { entry: { fullUrl?: string; resource?: Endpoint }[] },
+  expected: string,
+  fullUrl?: string,
+  traceId?: string,
 ) {
   const uid = resource.identifier
     ?.find((id) => id.system === "urn:dicom:uid")
@@ -948,10 +1009,27 @@ function imagingStudy(
         return linked.address;
     }
   }
+  const wrongPatient = !patientMatches(
+    resource.subject?.reference,
+    expected,
+    imaging,
+  );
   const retrievable =
+    !!uid &&
+    !wrongPatient &&
     resource.status !== "entered-in-error" &&
     !!(endpoint(resource) || resource.series?.some((g) => endpoint(g)));
-  return { imaging, patient, resource, uid, endpoint, retrievable };
+  return {
+    imaging,
+    patient,
+    resource,
+    uid,
+    endpoint,
+    retrievable,
+    wrongPatient,
+    fullUrl,
+    traceId,
+  };
 }
 export async function search() {
   evidence.clear();
@@ -1009,18 +1087,20 @@ export async function search() {
         fail("Expected a FHIR search Bundle.");
       pages++;
       wrongType ||= bundle.type !== "searchset";
-      for (const { resource: r } of bundle.entry ?? []) {
-        if (
-          r?.resourceType === "ImagingStudy" &&
-          typeof r.subject?.reference === "string"
-        ) {
-          const ref = r.subject.reference;
-          wrongSubject ||=
-            (ref.startsWith("Patient/") ? imaging + "/" + ref : ref) !==
-            expectedPatient;
+      for (const { resource: r, fullUrl } of bundle.entry ?? []) {
+        if (r?.resourceType === "ImagingStudy") {
+          const match = imagingStudy(
+            imaging,
+            patient,
+            r,
+            bundle,
+            expectedPatient,
+            fullUrl,
+            get().calls.at(-1)?.traceId,
+          );
+          wrongSubject ||= match.wrongPatient;
+          studies.push(match);
         }
-        if (r?.resourceType === "ImagingStudy")
-          studies.push(imagingStudy(imaging, patient, r, bundle));
         if (
           r?.resourceType === "OperationOutcome" &&
           r.issue?.some((i: { code: string }) => i.code === "incomplete")
@@ -1079,6 +1159,44 @@ export async function search() {
   }
   const first = studies.findIndex((s) => s.retrievable);
   set({ studies, study: String(Math.max(0, first)) });
+  await previewStudy();
+}
+// Keep the small built-in examples one-click. For unknown servers and larger
+// studies fetch just one identified instance, never an unbounded study.
+export async function previewStudy() {
+  const { studies, study } = get(),
+    selected = studies[+study];
+  if (!selected) return;
+  const groups = selected.resource.series ?? [];
+  const count = groups.reduce((n, g) => n + (g.instance?.length ?? 0), 0);
+  if (
+    selected.retrievable &&
+    (!preset(get().iss) ||
+      Math.max(count, selected.resource.numberOfInstances || 0) > 48 ||
+      !count)
+  ) {
+    const i = groups.findIndex(
+      (g) =>
+        g.uid &&
+        g.instance?.length &&
+        (selected.endpoint(g) || selected.endpoint(selected.resource)),
+    );
+    if (i < 0) {
+      clearImages();
+      set({
+        message:
+          "No instance list for preview. Choose Retrieve whole study to download the available files.",
+        status: "Study metadata loaded.",
+      });
+      return;
+    }
+    const items = groups[i].instance!;
+    const index = items.length > 2 ? Math.floor((items.length - 1) / 2) : 0;
+    set({ series: String(i), instance: String(index) });
+    await retrieve();
+    set({ previewOnly: count > 1 || !selected.resource.numberOfInstances });
+    return;
+  }
   await retrieve();
 }
 export function select(series: string, instance: string) {
@@ -1110,8 +1228,9 @@ function studyPath(
 
 const evidence = new Map<string, Evidence>();
 function targets() {
-  return get().studies.map(
-    ({ imaging, patient, uid, resource, endpoint, retrievable }) => {
+  return get()
+    .studies.filter((s) => !s.wrongPatient)
+    .map(({ imaging, patient, uid, resource, endpoint, retrievable }) => {
       // Withdrawn studies remain search matches, never retrieval targets.
       if (!retrievable)
         return {
@@ -1136,13 +1255,14 @@ function targets() {
         uid,
         lastUpdated: resource.meta?.lastUpdated,
         root: address(root),
+        accession: studyLabel(resource, 0).accession,
+        started: resource.started,
         groups: (resource.series ?? []).map((group) => ({
           ...group,
           address: address(endpoint(group) || root),
         })),
       };
-    },
-  );
+    });
 }
 export function plannedChecks() {
   return planChecks(targets(), evidence).map((c) => ({
@@ -1248,6 +1368,10 @@ async function rememberRetrieval(
             uid,
             expected,
             objects,
+            {
+              accession: studyLabel(resource, 0).accession,
+              started: resource.started,
+            },
           )
         : {
             review: true,
@@ -1302,10 +1426,13 @@ export async function retrieve() {
   clearImages();
   const selected = get().studies[Number(get().study)];
   if (selected && !selected.retrievable) {
-    const message =
-      selected.resource.status === "entered-in-error"
-        ? "This study is marked entered in error."
-        : "Study metadata is available without an image retrieval link.";
+    const message = selected.wrongPatient
+      ? "Patient reference missing or different. Image retrieval blocked."
+      : !selected.uid
+        ? "No study UID. Image retrieval blocked."
+        : selected.resource.status === "entered-in-error"
+          ? "This study is marked entered in error."
+          : "Study metadata is available without an image retrieval link.";
     set({ message, status: message });
     return;
   }
@@ -1324,14 +1451,32 @@ export async function retrieve() {
   const accept =
     'multipart/related; type="application/dicom"' +
     (syntax ? "; transfer-syntax=" + syntax : "");
-  const found = [];
+  const found: Part[] = [];
+  let remaining = 128 * 1024 * 1024;
+  const { series, instance } = get();
+  const groups = selected.resource.series ?? [];
+  const group = series === "" ? undefined : groups[+series];
+  const item = instance === "" ? undefined : group?.instance?.[+instance];
+  const warnings = new Set<string>();
+  if (
+    !group &&
+    !selected.endpoint(selected.resource) &&
+    urls.length < groups.length
+  )
+    warnings.add("Some series have no retrieval endpoint.");
   let partial = false;
   for (const [index, u] of urls.entries()) {
     const response = await request(u, {
       headers: { ...authorize(), Accept: accept },
     });
     partial ||= response.status === 206;
-    const bytes = new Uint8Array(await response.arrayBuffer());
+    const traceId = get().calls.at(-1)?.traceId;
+    const bytes = await readLimited(response, remaining);
+    if (!bytes)
+      fail(
+        "This download exceeded 128 MiB. Select a smaller series or an instance.",
+      );
+    remaining -= bytes.length;
     const objects = multipart(
       bytes,
       response.headers.get("content-type") || "",
@@ -1362,11 +1507,29 @@ export async function retrieve() {
           : call,
       ),
     }));
-    for (const part of objects) found.push(part);
+    for (const part of objects) found.push({ ...part, traceId });
   }
   if (!found.length) fail("No DICOM objects returned.");
-  const parts = found;
-  set({ parts });
+  const parts = orderImages(
+    found,
+    selected.uid!,
+    groups,
+    group?.uid,
+    item?.uid,
+  );
+  const expected = item
+    ? 1
+    : group
+      ? group.instance?.length
+      : (selected.resource.numberOfInstances ??
+        groups.reduce((n, g) => n + (g.instance?.length || 0), 0));
+  if (partial)
+    warnings.add("The server returned a partial response (HTTP 206).");
+  if (expected && expected !== parts.length)
+    warnings.add(
+      "Received " + parts.length + " of " + expected + " expected instances.",
+    );
+  set({ parts, partial: [...warnings].join(" ") });
   progress(
     4,
     parts.length +
@@ -1375,27 +1538,28 @@ export async function retrieve() {
       (partial ? " · Partial response" : ""),
   );
 
-  // Start built-in stacks on a representative slice, retaining WADO order.
-  const { study, studies, series, instance } = get();
-  const stack = studies[Number(study)]?.resource.series?.[Number(series || 0)];
-  const preview: Record<string, number> = {
-    ...Object.fromEntries(
-      artCards.flatMap((a) => a.labels.map((label) => [label, a.depth])),
-    ),
-    "SYNTHETIC: Axial lung": 20,
-    "SYNTHETIC: Coronal chest": 8,
-    "SYNTHETIC: Axial T1": 11,
-    "SYNTHETIC: Axial T2": 11,
-  };
-  const index = preview[stack?.description || ""] ?? 0;
-  const first =
-    instance === "" && parts[index] && decode(parts[index])
-      ? index
-      : parts.findIndex((part) => !!decode(part));
-  display(Math.max(0, first));
+  const firstSeries = parts[0].header?.series;
+  const count = parts.filter((p) => p.header?.series === firstSeries).length;
+  const middle = Math.floor((count - 1) / 2);
+  const preview = decode(parts[middle]);
+  if (preview) display(middle, 0, preview);
+  else {
+    for (const [i, p] of parts.entries()) {
+      if (i === middle) continue;
+      const alt = decode(p);
+      if (alt) {
+        display(i, 0, alt);
+        return;
+      }
+    }
+    display(0);
+  }
 }
-export function display(frame: number) {
-  const data = decode(get().parts[frame]);
+export function display(
+  frame: number,
+  frameIndex = 0,
+  data = decode(get().parts[frame], frameIndex),
+) {
   progress(
     5,
     data ? data.width + " × " + data.height + " pixels" : "Preview unavailable",
@@ -1404,14 +1568,23 @@ export function display(frame: number) {
   set({
     frame,
     pixels: data,
+    frameIndex,
     status: data ? "Image opened." : "File retrieved. Preview unavailable.",
     message: data
       ? ""
-      : "Downloaded. Preview supports single-frame unsigned 16-bit grayscale and 8-bit RGB in Explicit VR Little Endian or RLE Lossless.",
+      : "File retrieved. Preview supports unsigned 16-bit grayscale and 8-bit RGB in Explicit VR Little Endian, plus single-frame RLE.",
   });
 }
 function clearImages() {
-  set({ parts: [], pixels: undefined, frame: 0, message: "No study loaded" });
+  set({
+    parts: [],
+    pixels: undefined,
+    frame: 0,
+    frameIndex: 0,
+    previewOnly: false,
+    partial: "",
+    message: "No study loaded",
+  });
 }
 function restoreAttempt() {
   const pending = history.state?.pending;

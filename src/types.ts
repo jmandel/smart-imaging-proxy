@@ -10,6 +10,7 @@ export interface Config {
   contextSecret?: string;
   issuer?: string;
   artPatient?: string;
+  varied?: boolean;
   topology?: "unified" | "anchored" | "independent" | "mixed";
   secondaryBase?: string;
   independentPatient?: string;

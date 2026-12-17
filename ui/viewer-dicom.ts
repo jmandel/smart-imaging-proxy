@@ -5,6 +5,9 @@ export type Part = {
   bytes: Uint8Array<ArrayBuffer>;
   type: string;
   syntax?: string;
+  header?: ReturnType<typeof import("./image-identity").headers>;
+  label?: string;
+  traceId?: string;
 };
 function fail(message: string): never {
   throw new Error(message);
@@ -64,7 +67,7 @@ export function multipart(
   return result;
 }
 // Small preview decoder for the sample files: unsigned monochrome or RGB in Explicit VR Little Endian or RLE Lossless.
-export function decode(part: Part) {
+export function decode(part: Part, frame = 0) {
   let b = part.bytes;
   if (decoder.decode(b.subarray(128, 132)) !== "DICM") return;
   let dv = new DataView(b.buffer, b.byteOffset, b.length);
@@ -73,6 +76,7 @@ export function decode(part: Part) {
     width = NaN,
     intercept = 0,
     slope = 1;
+  let frames = 1;
   let planar, x, y, bits, samples, photo, signed;
   for (let i = 132; i + 8 <= b.length;) {
     const tag = u16(i) * 65536 + u16(i + 2);
@@ -122,12 +126,33 @@ export function decode(part: Part) {
       if (tag === 0x00280002) samples = u16(i);
       if (tag === 0x00280103) signed = u16(i);
     }
+    if (tag === 0x00280008) frames = Number(text());
     if (tag === 0x00280004) photo = text();
     if (tag === 0x00281050) center = parseFloat(text());
     if (tag === 0x00281051) width = parseFloat(text());
     if (tag === 0x00281052) intercept = parseFloat(text());
     if (tag === 0x00281053) slope = parseFloat(text());
     if (tag === 0x7fe00010) {
+      if (
+        !Number.isSafeInteger(frames) ||
+        frame < 0 ||
+        frame >= frames ||
+        !x ||
+        !y ||
+        !bits ||
+        !samples
+      )
+        return;
+      const stride = (x * y * samples * bits) / 8;
+      if (frames > 1) {
+        if (
+          part.syntax === rle ||
+          stride * frames > length ||
+          !Number.isInteger(stride)
+        )
+          return;
+        i += frame * stride;
+      }
       if (
         x &&
         y &&
@@ -138,7 +163,8 @@ export function decode(part: Part) {
         !signed &&
         photo === "RGB" &&
         b.length - i >= 3 * x * y &&
-        (part.syntax === rle || length === 3 * x * y)
+        (part.syntax === rle ||
+          length === 3 * x * y * frames + ((3 * x * y * frames) % 2))
       ) {
         const pixels = new ImageData(x, y);
         for (let j = 0; j < x * y; j++) {

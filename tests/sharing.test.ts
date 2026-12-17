@@ -60,7 +60,7 @@ test("review links, approvals, revisions and stable reference identity", async (
     const inventory = "/api/admin/sandboxes";
     await call(inventory, undefined, "", 401);
     const boxes = await call(inventory, undefined, admin);
-    expect(boxes.length).toBe(4);
+    expect(boxes.length).toBe(5);
     const unused = boxes
       .find((b: any) => b.id === "demo")
       .registrations.find((a: any) => a.name === "Unused backend");

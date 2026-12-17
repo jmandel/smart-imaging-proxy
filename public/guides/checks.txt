@@ -33,6 +33,8 @@ The table groups results by Discovery, Authorization, FHIR and DICOMweb. Select 
 
 Payload checks cover selected SMART fields, FHIR searchset structure, patient references, UID syntax, counts, Endpoint resolution, DICOM file meta information, transfer syntax and inventory consistency. They do not validate every FHIR profile invariant or every DICOM attribute.
 
+The report compares study dates and accession numbers with sampled DICOM files. For native multiframe RGB and monochrome files it also checks the expected pixel data length. Report references can match by UID or resource URL. Linked report accessions are compared within the same identifier system. Missing optional comparison data is marked Not exercised. Missing or unexpected patient references are flagged and those studies are excluded from retrieval. Try [Varied studies]($ORIGIN/s/varied) with art-example to exercise the multiframe checks.
+
 Copy report and Save HTML include all rows regardless of filters. Open in new tab and Copy share link use a snapshot at /report#v1=… . The fragment contains compressed results, hostname, timestamp and access mode. Anyone with the link can read or modify that snapshot. It contains no patient identifiers, credentials, request bodies or endpoint paths. Opening it does not repeat the test. Use Save HTML if a link is too long for the recipient’s chat app.
 
 ## Follow the sample requests

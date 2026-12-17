@@ -1,3 +1,4 @@
+import { reportMatch } from "./clinical-links";
 import { StudyPicker } from "./study-picker";
 import { Featured, IdentityTools, Share, Submission } from "./sharing";
 import {
@@ -39,6 +40,8 @@ import {
   connect,
   search,
   retrieve,
+  previewStudy,
+  type Report,
   select,
   display,
   labels,
@@ -934,7 +937,8 @@ function Calls() {
   );
 }
 function Progress() {
-  const { steps, status, error, busy, retry, connected } = useViewer();
+  const { steps, status, error, busy, retry, connected, grantContext, calls } =
+    useViewer();
   return (
     <section className="card steps" data-error={!!error}>
       <h2>API workflow</h2>
@@ -970,6 +974,30 @@ function Progress() {
           </li>
         ))}
       </ol>
+      {grantContext.length > 0 && (
+        <details className="inspection">
+          <summary>Discovery and granted access</summary>
+          {grantContext.map((g) => (
+            <p key={g.imaging}>
+              Imaging FHIR · {g.imaging}
+              <br />
+              Patient base · {g.patientBase || g.imaging}
+              <br />
+              Patient · {g.patient}
+              <br />
+              Scopes · {g.scope || "See token response"}
+            </p>
+          ))}
+          {["SMART discovery", "Token exchange"].map((operation) => (
+            <div key={operation}>
+              {operation}{" "}
+              <Exchange
+                id={calls.findLast((c) => c.operation === operation)?.traceId}
+              />
+            </div>
+          ))}
+        </details>
+      )}
       <p id="status" role="status">
         {status}
       </p>
@@ -1000,21 +1028,58 @@ function Progress() {
     </section>
   );
 }
-function ClinicalReport() {
-  const { reports, reportStatus, studies, study } = useViewer();
-  const selected = studies[Number(study)];
-  if (reportStatus) return <p>{reportStatus}</p>;
-  if (!selected?.uid) return null;
-  const report = reports.find((r) =>
-    r.imagingStudy?.some(
-      (ref) =>
-        ref.identifier?.system === "urn:dicom:uid" &&
-        ref.identifier.value === "urn:oid:" + selected.uid,
-    ),
+function Exchange({ id }: { id?: string }) {
+  const index = useViewer((s) => s.calls.findIndex((c) => c.traceId === id));
+  if (index < 0) return null;
+  return (
+    <button
+      className="exchange-link"
+      onClick={() => {
+        const el = document.querySelector<HTMLDetailsElement>(
+          "#exchange-" + index,
+        );
+        if (el) {
+          el.open = true;
+          el.querySelector("summary")?.focus({ preventScroll: true });
+          el.scrollIntoView({ block: "center" });
+        }
+      }}
+    >
+      Inspect request {index + 1}
+    </button>
   );
-  if (!report) return null;
+}
+function ClinicalReport() {
+  const { reports, reportStatus, reportMismatches, studies, study, iss } =
+    useViewer();
+  const selected = studies[+study];
+  return (
+    <>
+      {reportStatus && <p>{reportStatus}</p>}
+      {reportMismatches > 0 && (
+        <p role="alert">
+          Excluded {reportMismatches} clinical report(s) with a missing or
+          different patient reference.
+        </p>
+      )}
+      {selected &&
+        reports
+          .filter(
+            (r) =>
+              Array.isArray(r.imagingStudy) &&
+              r.imagingStudy.some(
+                (ref) => ref && reportMatch(ref, selected, iss),
+              ),
+          )
+          .map((report, i) => (
+            <ReportBody key={study + "-" + i} report={report} />
+          ))}
+    </>
+  );
+}
+function ReportBody({ report }: { report: Report }) {
   const attachment = report.presentedForm?.find(
-    (a) => a.contentType === "text/plain",
+    (a) => a.contentType?.split(";")[0] === "text/plain",
   )?.data;
   let text = "";
   if (attachment && attachment.length < 100000) {
@@ -1025,18 +1090,33 @@ function ClinicalReport() {
     } catch {}
   }
   return (
-    <details className="clinical-report" key={selected.uid}>
-      <summary>Clinical report · {report.conclusion || "View report"}</summary>
-      {text ? (
-        <p className="report-text">{text}</p>
-      ) : (
-        <p>Matched by Study Instance UID {selected.uid}</p>
-      )}
+    <details className="clinical-report">
+      <summary>
+        Clinical report ·{" "}
+        {report.conclusion || report.code?.text || "View report"}
+      </summary>
+      <p>
+        {[report.code?.text, report.status, report.effectiveDateTime]
+          .filter(Boolean)
+          .join(" · ")}
+      </p>
+      <Exchange id={report.traceId} />
+      {text && <p className="report-text">{text}</p>}
     </details>
   );
 }
 function Controls() {
-  const { studies, study, series, instance, encoding, busy } = useViewer();
+  const {
+    studies,
+    study,
+    series,
+    instance,
+    encoding,
+    busy,
+    previewOnly,
+    partial,
+    parts,
+  } = useViewer();
   const selected = studies[Number(study)];
   const options = selected?.resource.series || [];
   const instances =
@@ -1050,11 +1130,91 @@ function Controls() {
           busy={busy}
           onSelect={(i) => {
             set({ study: String(i), series: "", instance: "" });
-            task(retrieve);
+            task(previewStudy);
           }}
         />
       )}
+      {studies.some((s) => s.wrongPatient) && (
+        <p role="alert">
+          A study has a missing or unexpected patient reference. Its images are
+          blocked and excluded from retrieval checks.
+        </p>
+      )}
       <ClinicalReport />
+      {selected && !selected.wrongPatient && (
+        <details className="inspection">
+          <summary>Study search and retrieval links</summary>
+          <p>
+            Imaging FHIR · {selected.imaging} <Exchange id={selected.traceId} />
+          </p>
+          {[selected.resource, ...options].map((g, i) => {
+            const target = selected.endpoint(g);
+            let destination = "";
+            if (target)
+              try {
+                destination = new URL(target).origin + "/…";
+              } catch {
+                destination = "Invalid address";
+              }
+            return (
+              <div key={i}>
+                {i ? options[i - 1].description || "Series " + i : "Study"} ·{" "}
+                {destination ||
+                  (i && selected.endpoint(selected.resource)
+                    ? "Uses study link"
+                    : "No direct link")}
+              </div>
+            );
+          })}
+        </details>
+      )}
+      {partial && <p role="alert">{partial}</p>}
+      {selected?.retrievable && !busy && (series !== "" || !parts.length) && (
+        <div className="load-images">
+          {previewOnly && <small>Preview · one instance</small>}
+          {previewOnly &&
+            instances.length > 1 &&
+            [-1, 1].map((delta) => (
+              <button
+                key={delta}
+                aria-label={
+                  delta < 0 ? "Load previous instance" : "Load next instance"
+                }
+                disabled={
+                  +instance + delta < 0 || +instance + delta >= instances.length
+                }
+                onClick={() => {
+                  set({ instance: String(+instance + delta) });
+                  task(async () => {
+                    await retrieve();
+                    set({ previewOnly: true });
+                  });
+                }}
+              >
+                {delta < 0 ? "←" : "→"}
+              </button>
+            ))}
+          {series !== "" && instance !== "" && instances.length > 1 && (
+            <button
+              onClick={() => {
+                set({ instance: "" });
+                task(retrieve);
+              }}
+            >
+              Load series
+            </button>
+          )}
+          <button
+            id="whole-study"
+            onClick={() => {
+              set({ series: "", instance: "" });
+              task(retrieve);
+            }}
+          >
+            Retrieve whole study
+          </button>
+        </div>
+      )}
       <details className="retrieval" hidden={!selected?.retrievable}>
         <summary>Retrieve a series, instance or different encoding</summary>
         <div className="inputs">
@@ -1131,30 +1291,16 @@ function Controls() {
   );
 }
 function Images() {
-  const {
-    parts,
-    frame,
-    pixels,
-    message,
-    busy,
-    study,
-    studies,
-    series,
-    instance,
-  } = useViewer();
-  const groups = studies[Number(study)]?.resource.series ?? [];
-  const labels = (
-    series === "" ? groups : groups.slice(Number(series), Number(series) + 1)
-  ).flatMap((g) =>
-    (g.instance ?? []).map((i) =>
-      [g.description?.replace(/^SYNTHETIC: /, ""), i.number]
-        .filter(Boolean)
-        .join(" · "),
-    ),
-  );
+  const { parts, frame, pixels, message, busy, frameIndex } = useViewer();
+  const seriesChoices = new Map<string, number>();
+  parts.forEach((p, i) => {
+    const uid = p.header?.series;
+    if (uid && !seriesChoices.has(uid)) seriesChoices.set(uid, i);
+  });
   const canvas = useRef<HTMLCanvasElement>(null);
   const download = useRef<HTMLAnchorElement>(null);
   const part = parts[frame];
+  const h = part?.header;
   const syntax = part?.type.match(/transfer-syntax\s*=\s*"?([\d.]+)/i)?.[1];
   useEffect(() => {
     if (pixels) canvas.current?.getContext("2d")?.putImageData(pixels, 0, 0);
@@ -1184,6 +1330,35 @@ function Images() {
         </span>
       </div>
       <div id="browse" hidden={!part}>
+        {seriesChoices.size > 1 && (
+          <label>
+            Loaded series
+            <select
+              id="loaded-series"
+              value={h?.series}
+              onChange={(e) => display(seriesChoices.get(e.target.value)!)}
+            >
+              {[...seriesChoices].map(([uid, i]) => (
+                <option key={uid} value={uid}>
+                  {parts[i].header?.description || parts[i].label}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {h && h.frames > 1 && (
+          <label>
+            Frame {frameIndex + 1} of {h.frames}
+            <input
+              type="range"
+              aria-label="Frame within instance"
+              min={0}
+              max={h.frames - 1}
+              value={frameIndex}
+              onChange={(e) => display(frame, +e.target.value)}
+            />
+          </label>
+        )}
         {parts.length > 1 && (
           <input
             aria-label="Browse retrieved images"
@@ -1214,11 +1389,7 @@ function Images() {
             >
               {parts.map((_, i) => (
                 <option key={i} value={i}>
-                  {instance === "" &&
-                  labels.length === parts.length &&
-                  labels[i]
-                    ? labels[i]
-                    : "Image " + (i + 1) + " of " + parts.length}
+                  {parts[i].label || "Image " + (i + 1)}
                 </option>
               ))}
             </select>
@@ -1231,6 +1402,36 @@ function Images() {
             →
           </button>
         </div>
+        {h && (
+          <details className="inspection">
+            <summary>Inspect DICOM tags</summary>
+            <dl>
+              {Object.entries({
+                "Study UID (0020,000D)": h.study,
+                "Series UID (0020,000E)": h.series,
+                "Instance UID (0008,0018)": h.sop,
+                "SOP class (0008,0016)": h.sopClass,
+                "Study date (0008,0020)": h.date,
+                "Accession (0008,0050)": h.accession,
+                "Modality (0008,0060)": h.modality,
+                "Instance number (0020,0013)": h.number,
+                "Position (0020,0032)": h.position?.join(", "),
+                "Orientation (0020,0037)": h.orientation?.join(", "),
+                "Photometric interpretation (0028,0004)": h.photo,
+                "Bits allocated (0028,0100)": h.bits,
+              }).map(
+                ([k, v]) =>
+                  v != null && (
+                    <div key={k}>
+                      <dt>{k}</dt>
+                      <dd>{v}</dd>
+                    </div>
+                  ),
+              )}
+            </dl>
+            <Exchange id={part.traceId} />
+          </details>
+        )}
         <p id="encodingInfo">
           Transfer syntax · {syntax || part?.syntax || "Not declared"}
           {syntax &&

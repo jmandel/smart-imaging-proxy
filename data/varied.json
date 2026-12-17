@@ -1,0 +1,29 @@
+{
+  "id": "art-example-varied",
+  "accession": "ARTMIX01",
+  "description": "Projections and color sequence",
+  "studyDate": "2026-07-05",
+  "studyTime": "12:00:00",
+  "site": "Section Studies",
+  "report": {
+    "reason": "Check a study with multiple modalities.",
+    "findings": "Three projections and a 16-frame color sequence.",
+    "impression": "Synthetic projection and motion test."
+  },
+  "series": [
+    {
+      "number": 1,
+      "modality": "CR",
+      "sopClass": "1.2.840.10008.5.1.4.1.1.1",
+      "description": "Counterpoint / Projection",
+      "instances": 3
+    },
+    {
+      "number": 2,
+      "modality": "OT",
+      "sopClass": "1.2.840.10008.5.1.4.1.1.7.4",
+      "description": "Color sequence",
+      "instances": 1
+    }
+  ]
+}
