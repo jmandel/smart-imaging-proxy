@@ -32,20 +32,48 @@ function address(value: string, dicom = false) {
       : path;
   return { url: u.origin + safe, params };
 }
-function clean(value: unknown, key = "", depth = 0): unknown {
+// Additional fields only for the local, selected study. Keep the request log
+// and shared reports on their original, more restrictive field list.
+const studyFields = new Set([
+  "description",
+  "started",
+  "procedureCode",
+  "coding",
+  "display",
+  "text",
+]);
+export function studyPreview(resource: unknown) {
+  return JSON.stringify(clean(resource, "", 0, true), null, 2);
+}
+function clean(value: unknown, key = "", depth = 0, study = false): unknown {
   if (depth > 16) return hidden;
   if (Array.isArray(value))
-    return value.map((item) => clean(item, key, depth + 1));
-  if (value && typeof value === "object")
+    return value.map((item) => clean(item, key, depth + 1, study));
+  if (value && typeof value === "object") {
+    const accession =
+      study &&
+      key === "identifier" &&
+      depth === 2 &&
+      (
+        value as { type?: { coding?: { code?: string }[] } }
+      ).type?.coding?.some?.((c) => c?.code === "ACSN");
     return Object.fromEntries(
       Object.entries(value).map(([k, v]) => [
         k,
-        allowed.has(k) && !(k === "code" && depth === 0)
-          ? clean(v, k, depth + 1)
+        (allowed.has(k) || (study && studyFields.has(k))) &&
+        !(k === "code" && depth === 0)
+          ? clean(
+              v,
+              accession && k === "value" ? "accession" : k,
+              depth + 1,
+              study,
+            )
           : hidden,
       ]),
     );
+  }
   if (typeof value !== "string") return value;
+  if (study && (key === "address" || key === "subject")) return hidden;
   if (
     key === "patient" &&
     !value.startsWith("https://") &&

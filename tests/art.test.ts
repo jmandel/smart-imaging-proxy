@@ -35,6 +35,7 @@ test("Section Studies reports and DICOM inventories describe the same four artwo
         expect(file.uint16("x00280010")).toBe([384, 384, 640, 320][i]);
         expect(file.uint16("x00280011")).toBe([384, 384, 640, 320][i]);
         expect(file.string("x00080050")).toBe(s.accession);
+        expect(file.string("x00081030")).toBe(s.description);
         expect(file.string("x00100020")).toBe("AEXAMPLE01");
         expect(file.string("x0020000d")).toBe(s.uid);
         expect(file.string("x0020000e")).toBe(group.uid);

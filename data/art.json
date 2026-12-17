@@ -1,7 +1,7 @@
 [
   {
-    "id": "art-example-ct-05-v2",
-    "description": "CT · Fault lines",
+    "id": "art-example-ct-05-v3",
+    "description": "Fault lines",
     "accession": "ARTCT05",
     "studyDate": "2026-07-01",
     "studyTime": "12:00:00",
@@ -22,8 +22,8 @@
     ]
   },
   {
-    "id": "art-example-mr-02-v2",
-    "description": "MR · Soft union",
+    "id": "art-example-mr-02-v3",
+    "description": "Soft union",
     "accession": "ARTMR02",
     "studyDate": "2026-07-02",
     "studyTime": "12:00:00",
@@ -51,8 +51,8 @@
     ]
   },
   {
-    "id": "art-example-xr-01-v2",
-    "description": "XR · Counterpoint",
+    "id": "art-example-xr-01-v3",
+    "description": "Counterpoint",
     "accession": "ARTXR01",
     "studyDate": "2026-07-03",
     "studyTime": "12:00:00",
@@ -73,8 +73,8 @@
     ]
   },
   {
-    "id": "art-example-rgb-01-v2",
-    "description": "RGB · Braided light",
+    "id": "art-example-rgb-01-v3",
+    "description": "Braided light",
     "accession": "ARTRGB01",
     "studyDate": "2026-07-04",
     "studyTime": "12:00:00",

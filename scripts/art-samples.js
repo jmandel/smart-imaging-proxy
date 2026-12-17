@@ -27,14 +27,14 @@ const samples = [
 const manifest = [],
   cards = [];
 for (const [o, key, caption] of samples) {
-  const id = "art-example-" + key.toLowerCase() + "-v2",
+  const id = "art-example-" + key.toLowerCase() + "-v3",
     accession = "ART" + key.replace("-", ""),
     date = "2026070" + (manifest.length + 1);
   const rgb = o.mod === "RGB";
   const groups = rgb
     ? [{ frames: Object.values(series(o)), label: "Color" }]
     : makeStudy(o);
-  const description = o.mod + " · " + o.name;
+  const description = o.name;
   const study = {
     id,
     description,
@@ -67,7 +67,7 @@ for (const [o, key, caption] of samples) {
       const changes = {
         x00080018: instance,
         x00080050: accession,
-        x00081030: description.replace(" · ", " - "),
+        x00081030: description,
         x0008103e: desc,
         x00100010: "Example^Art",
         x00100020: "AEXAMPLE01",
@@ -103,7 +103,9 @@ for (const [o, key, caption] of samples) {
   }
   await Bun.write("data/" + id + ".gz", gzipSync(Buffer.concat(chunks)));
   cards.push({
-    depth: o.depth,
+    depth: rgb
+      ? Math.floor(((o.depth + 0.5) * groups[0].frames.length) / 192)
+      : o.depth,
     labels: study.series.map((s) => s.description),
   });
   manifest.push(study);

@@ -1,3 +1,4 @@
+import type { StudyMetadata } from "./study-label";
 import {
   resolveEndpoint,
   discoveryChecks,
@@ -46,21 +47,25 @@ type Endpoint = {
 };
 type Instance = { number?: number; uid: string; sopClass?: { code?: string } };
 type Series = Link & {
+  modality?: { code?: string; display?: string };
   description?: string;
   uid: string;
   instance?: Instance[];
 };
-type Study = Link & {
-  meta?: { lastUpdated?: string };
-  status?: string;
-  subject?: { reference?: string };
-  id: string;
-  description?: string;
-  started?: string;
-  identifier?: { system: string; value: string }[];
-  contained?: Endpoint[];
-  series?: Series[];
-};
+type Study = Link &
+  Omit<StudyMetadata, "series" | "identifier"> & {
+    meta?: { lastUpdated?: string };
+    status?: string;
+    subject?: { reference?: string };
+    id: string;
+    identifier?: {
+      system: string;
+      value: string;
+      type?: { coding?: { code?: string }[] };
+    }[];
+    contained?: Endpoint[];
+    series?: Series[];
+  };
 type Report = {
   imagingStudy?: { identifier?: { system: string; value: string } }[];
   presentedForm?: { contentType: string; data?: string }[];

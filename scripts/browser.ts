@@ -245,6 +245,11 @@ async function checkReport(page: Page, total: number) {
   }
   await page.click(panel + " summary");
 }
+async function chooseStudy(page: Page, index: number) {
+  await page.waitForSelector('#study[aria-disabled="false"]');
+  await page.click("#study");
+  await page.click("#study-list button:nth-child(" + (index + 1) + ")");
+}
 async function smoke(page: Page, origin: string, id: string, mode: string) {
   const guardian = mode === "guardian";
   const phone = id === "demo" && mode === "patient";
@@ -312,13 +317,47 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
     );
   } else assert.equal((await page.$$(".clinical-report")).length, 0);
   if (id === "art" && mode === "patient") {
+    assert.deepEqual(
+      await page.$$eval("#study-list .study-title", (nodes) =>
+        nodes.map((n) => n.textContent),
+      ),
+      ["Fault lines", "Soft union", "Counterpoint", "Braided light"],
+    );
+    assert.deepEqual(
+      await page.$$eval("#study-list .study-codes", (nodes) =>
+        nodes.map((n) => n.textContent),
+      ),
+      ["CT", "MR", "CR", "OT"],
+    );
+    await page.click(".study-source summary");
+    await page.waitForSelector(".study-source pre");
+    const studyJson = await page.$eval(
+      ".study-source pre",
+      (el) => el.textContent,
+    );
+    assert.match(studyJson, /ARTCT05/);
+    assert.match(studyJson, /Fault lines/);
+    assert.doesNotMatch(studyJson, /art-example"/);
+    await page.click(".study-source summary");
+    await page.click("#study");
+    await page.waitForSelector("#study-list button:focus");
+    await page.keyboard.press("End");
+    assert.equal(
+      await page.$eval(
+        "#study-list button:focus .study-title",
+        (el) => el.textContent,
+      ),
+      "Braided light",
+    );
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#study:focus");
     for (const [index, count] of [
       [0, 96],
       [1, 128],
       [2, 3],
       [3, 320],
     ]) {
-      if (index) await page.select("#study", String(index));
+      if (index) await chooseStudy(page, index);
       await page.waitForFunction(
         (n) => document.querySelectorAll("#frame option").length === n,
         {},
@@ -365,7 +404,7 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
       const done = page.waitForResponse(
         (r) => r.url().includes("/studies/") && r.ok(),
       );
-      await page.select("#study", String(index));
+      await chooseStudy(page, index);
       await done;
       await page.waitForFunction(
         (n) => document.querySelectorAll("#frame option").length === n,
@@ -392,8 +431,9 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
     await rendered(page);
     assert.equal((await page.$$("#frame option")).length, 1);
   }
-  const studies = await page.$$eval("#study option", (items) =>
-    items.map((i) => i.textContent),
+  const studies = await page.$$eval(
+    "#study-list button, .study-picker > .study-label",
+    (items) => items.map((i) => i.textContent),
   );
   assert.ok(studies.length);
   if (guardian) {
@@ -408,7 +448,7 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
         new URL(r.url()).pathname.includes("/ris/") &&
         r.url().includes("/studies/"),
     );
-    await page.select("#study", String(index));
+    await chooseStudy(page, index);
     await retrieved;
     await rendered(page);
   }

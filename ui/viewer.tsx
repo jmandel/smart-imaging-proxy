@@ -1,3 +1,4 @@
+import { StudyPicker } from "./study-picker";
 import { Featured, IdentityTools, Share, Submission } from "./sharing";
 import {
   review,
@@ -1037,45 +1038,21 @@ function ClinicalReport() {
 function Controls() {
   const { studies, study, series, instance, encoding, busy } = useViewer();
   const selected = studies[Number(study)];
-  const multipleServers = studies.some((s) => s.imaging !== studies[0].imaging);
   const options = selected?.resource.series || [];
   const instances =
     series === "" ? [] : options[Number(series)]?.instance || [];
   return (
     <div id="controls" hidden={!studies.length}>
-      <label>
-        Study
-        <select
-          id="study"
-          value={study}
-          disabled={busy}
-          onChange={(e) => {
-            set({ study: e.target.value, series: "", instance: "" });
+      {selected && (
+        <StudyPicker
+          studies={studies}
+          index={Number(study)}
+          busy={busy}
+          onSelect={(i) => {
+            set({ study: String(i), series: "", instance: "" });
             task(retrieve);
           }}
-        >
-          {studies.map(({ imaging, resource: r }, i) => (
-            <option key={i} value={i}>
-              {[
-                r.description?.replace(/^SYNTHETIC: /, "") ||
-                  r.id ||
-                  "Study " + (i + 1),
-                r.started?.slice(0, 10),
-                multipleServers ? new URL(imaging).pathname : null,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </option>
-          ))}
-        </select>
-      </label>
-      {selected && (
-        <p className="study-meta">
-          {selected.resource.description?.replace(/^SYNTHETIC: /, "") ||
-            selected.resource.id}{" "}
-          {selected.resource.started?.slice(0, 10)}
-          {multipleServers && <code>{selected.imaging}</code>}
-        </p>
+        />
       )}
       <ClinicalReport />
       <details className="retrieval" hidden={!selected?.retrievable}>
