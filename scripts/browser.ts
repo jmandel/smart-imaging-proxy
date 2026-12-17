@@ -23,6 +23,7 @@ async function ready(page: Page, selector: string) {
     );
 }
 async function rendered(page: Page) {
+  await ready(page, "#frame:enabled");
   await ready(page, "#image:not([hidden])");
   await page.waitForFunction(() => {
     const img = document.querySelector<HTMLCanvasElement>("#image");
@@ -267,13 +268,101 @@ async function checkReport(page: Page, total: number) {
 }
 async function chooseStudy(page: Page, index: number) {
   await page.waitForSelector('#study[aria-disabled="false"]');
-  await page.click("#study");
+  if (await page.$eval("#study", (el) => el.checkVisibility()))
+    await page.click("#study");
   await page.click("#study-list button:nth-child(" + (index + 1) + ")");
 }
+async function stableRetrieval(page: Page, action: () => Promise<unknown>) {
+  const finish = await page.evaluateHandle(() => {
+    const img = document.querySelector<HTMLCanvasElement>("#image")!;
+    const browse = document.querySelector<HTMLElement>("#browse")!;
+    const bounds = img.getBoundingClientRect();
+    const top = bounds.top + scrollY;
+    const errors = new Set<string>();
+    let busy = false;
+    function sample() {
+      const locked = !!document.querySelector("#frame:disabled");
+      if (locked && !busy) {
+        busy = true;
+        for (const selector of [".loading-image", "#search"]) {
+          const style = getComputedStyle(document.querySelector(selector)!);
+          if (style.transitionDelay !== "0.15s")
+            errors.add(selector + " lacks a delayed busy cue");
+        }
+      }
+      const steps = document.querySelectorAll("#steps li.done small");
+      if (steps.length !== 6 || [...steps].some((step) => !step.textContent))
+        errors.add("Completed workflow reset");
+      if (
+        !img.isConnected ||
+        img.hidden ||
+        !img.width ||
+        !img.checkVisibility()
+      )
+        errors.add("Canvas hidden");
+      if (!browse.isConnected || browse.hidden || !browse.checkVisibility())
+        errors.add("Transport hidden");
+      const rect = img.getBoundingClientRect();
+      if (
+        rect.height !== bounds.height ||
+        Math.abs(rect.top + scrollY - top) > 1
+      )
+        errors.add(
+          "Screen shifted from " + top + " to " + (rect.top + scrollY),
+        );
+    }
+    const observer = new MutationObserver(sample);
+    observer.observe(document.body, {
+      attributes: true,
+      childList: true,
+      subtree: true,
+    });
+    return () => {
+      sample();
+      observer.disconnect();
+      return { busy, errors: [...errors] };
+    };
+  });
+  await action();
+  await rendered(page);
+  assert.deepEqual(await finish.evaluate((done) => done()), {
+    busy: true,
+    errors: [],
+  });
+  await finish.dispose();
+}
+
+async function checkWheel(page: Page, selector: string) {
+  await page.hover("#image");
+  const initial = await page.$eval(
+    selector,
+    (e) => +(e as HTMLInputElement).value,
+  );
+  const y = await page.evaluate(() => scrollY);
+  for (const deltaY of [120, -120]) {
+    await page.mouse.wheel({ deltaY });
+    await page.waitForFunction(
+      (selector, start, forward) => {
+        const value =
+          +document.querySelector<HTMLInputElement>(selector)!.value;
+        return forward ? value > start && value <= start + 2 : value === start;
+      },
+      {},
+      selector,
+      initial,
+      deltaY > 0,
+    );
+    assert.equal(await page.evaluate(() => scrollY), y);
+  }
+}
+
 async function smoke(page: Page, origin: string, id: string, mode: string) {
   const guardian = mode === "guardian";
   const phone = id === "demo" && mode === "patient";
-  await page.setViewport({ width: phone ? 375 : 1280, height: 860 });
+  await page.setViewport({
+    width: phone ? 375 : 1280,
+    height: phone ? 812 : 860,
+  });
   if (mode === "backend")
     await page.emulateMediaFeatures([
       { name: "prefers-color-scheme", value: "dark" },
@@ -339,8 +428,39 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
     );
   } else assert.equal((await page.$$(".clinical-report")).length, 0);
   if (id === "varied") {
+    for (const width of [720, 900, 1024, 1440, 1280]) {
+      await page.setViewport({ width, height: 860 });
+      assert.ok(
+        await page.evaluate(
+          () =>
+            document.querySelector("#steps")!.checkVisibility() &&
+            ![
+              ...document.querySelectorAll(
+                ".mobile-session button, .workflow-toggle",
+              ),
+            ].some((button) => button.checkVisibility()),
+        ),
+        "Desktop workflow at " + width,
+      );
+    }
+    assert.equal((await page.$$("#frame option")).length, 3);
+    await page.click("#tab-tags");
+    await stableRetrieval(page, () => page.select("#series-switcher", "1"));
+    assert.equal((await page.$$("#frame option")).length, 1);
+    await checkWheel(page, '[aria-label="Frame within instance"]');
+    await stableRetrieval(page, () => page.click("#whole-study"));
+    assert.equal(await page.$("#whole-study"), null);
+    const requests = (await page.$$(".call")).length;
+    for (const [index, middle] of [
+      ["1", "3"],
+      ["0", "1"],
+    ]) {
+      await page.select("#series-switcher", index);
+      assert.equal(await page.$eval("select#frame", (e) => e.value), middle);
+    }
+    assert.equal((await page.$$(".call")).length, requests);
     assert.equal((await page.$$("#frame option")).length, 4);
-    assert.equal((await page.$$("#loaded-series option")).length, 2);
+    assert.equal((await page.$$("#series-switcher option")).length, 2);
     const values = await page.$$eval("#frame option", (els) =>
       els.map((e) => e.textContent),
     );
@@ -363,8 +483,9 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
     );
     await Bun.sleep(70);
     assert.ok((await image()) !== first, "last frame differs from first");
-    await chooseStudy(page, 2);
-    await rendered(page);
+    await stableRetrieval(page, () => chooseStudy(page, 2));
+    assert.ok(await page.$('#tab-tags[aria-selected="true"]'));
+    assert.equal((await page.$$("#frame option")).length, 64);
     assert.match(
       await page.$eval(".clinical-report", (el) => el.textContent!),
       /ARTMR02/,
@@ -374,6 +495,10 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
       () => document.querySelectorAll("#frame option").length === 128,
     );
     await rendered(page);
+    // The two modality badges and longer title wrap differently on a phone.
+    await page.setViewport({ width: 375, height: 812 });
+    await stableRetrieval(page, () => chooseStudy(page, 0));
+    await page.setViewport({ width: 1280, height: 860 });
   }
   if (id === "art" && mode === "patient") {
     assert.deepEqual(
@@ -388,7 +513,7 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
       ),
       ["CT", "MR", "CR", "OT"],
     );
-    await page.click(".study-source summary");
+    await page.click("#tab-source");
     await page.waitForSelector(".study-source pre");
     const studyJson = await page.$eval(
       ".study-source pre",
@@ -397,7 +522,8 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
     assert.match(studyJson, /ARTCT05/);
     assert.match(studyJson, /Fault lines/);
     assert.doesNotMatch(studyJson, /art-example"/);
-    await page.click(".study-source summary");
+    await page.click("#tab-source");
+    await page.setViewport({ width: 375, height: 860 });
     await page.click("#study");
     await page.waitForSelector("#study-list button:focus");
     await page.keyboard.press("End");
@@ -410,18 +536,14 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
     );
     await page.keyboard.press("Escape");
     await page.waitForSelector("#study:focus");
+    await page.setViewport({ width: 1280, height: 860 });
     for (const [index, count] of [
       [0, 96],
-      [1, 128],
+      [1, 64],
       [2, 3],
       [3, 320],
     ]) {
-      if (index) await chooseStudy(page, index);
-      if (count > 48) {
-        await page.waitForSelector("#whole-study:enabled");
-        assert.equal((await page.$$("#frame option")).length, 1);
-        await page.click("#whole-study");
-      }
+      if (index) await stableRetrieval(page, () => chooseStudy(page, index));
       await page.waitForFunction(
         (n) => document.querySelectorAll("#frame option").length === n,
         {},
@@ -445,6 +567,33 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
       "light",
     );
     await page.select("[data-appearance]", "dark");
+    assert.equal((await page.$$("#frame option")).length, 31);
+    for (const [width, height] of [
+      [390, 844],
+      [375, 812],
+    ]) {
+      await page.setViewport({ width, height });
+      assert.ok(
+        await page.evaluate(
+          () =>
+            document.body.scrollWidth <= innerWidth &&
+            document.querySelector("#top")!.getBoundingClientRect().height <=
+              74 &&
+            ["#study", "#image", "#series-switcher", "#browse"].every(
+              (selector) => {
+                const rect = document
+                  .querySelector(selector)!
+                  .getBoundingClientRect();
+                return rect.height > 0 && rect.bottom + scrollY <= innerHeight;
+              },
+            ),
+        ),
+        "Mobile viewer fits above fold",
+      );
+    }
+    await checkWheel(page, "#frame");
+    await page.click("#whole-study");
+    await rendered(page);
     await page.click(".call:last-child summary");
     const inspector = await page.$eval(
       ".call[open] .exchange",
@@ -468,8 +617,13 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
       const done = page.waitForResponse(
         (r) => r.url().includes("/studies/") && r.ok(),
       );
-      await chooseStudy(page, index);
+      await stableRetrieval(page, () => chooseStudy(page, index));
       await done;
+      await rendered(page);
+      if (count === 42) {
+        assert.equal((await page.$$("#frame option")).length, index ? 21 : 31);
+        await page.click("#whole-study");
+      }
       await page.waitForFunction(
         (n) => document.querySelectorAll("#frame option").length === n,
         {},
@@ -488,7 +642,7 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
       await page.$eval("select#frame", (el) => el.value),
       String(initial),
     );
-    await page.click(".retrieval summary");
+    await page.click("#tab-retrieval");
     await page.select("#series", "0");
     await page.select("#instance", "0");
     if (!hosted) await page.select("#encoding", "1.2.840.10008.1.2.5");
@@ -524,6 +678,7 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
     await rendered(page);
   }
   if (!hosted && phone) {
+    await page.click(".mobile-session button");
     await page.waitForSelector("#edit-connection:enabled");
     assert.match(
       (await page.$eval(
@@ -591,20 +746,14 @@ async function checkPartialInventory(page: Page, origin: string) {
     await page.$eval(".coverage-alert", (el) => el.textContent!),
     /OperationOutcome/,
   );
-  for (const selector of [
-    ".clinical-context",
-    ".clinical-report",
-    ".endpoint-details",
-    ".endpoint-details details",
-    ".endpoint-source",
-    "#browse .inspection",
-  ]) {
-    await page.click(selector + " summary");
-  }
+  await page.click("#tab-context");
   assert.match(
     await page.$eval(".clinical-context", (el) => el.textContent!),
     /Persistent cough/,
   );
+  await page.click("#tab-endpoints");
+  await page.click(".endpoint-details details summary");
+  await page.click(".endpoint-source summary");
   assert.match(
     await page.$eval(".endpoint-details", (el) => el.textContent!),
     /Bundle fullUrl/,
@@ -613,11 +762,13 @@ async function checkPartialInventory(page: Page, origin: string) {
     await page.$eval(".endpoint-details", (el) => el.textContent!),
     /\/wado\//,
   );
+  await page.click("#tab-tags");
   assert.match(
-    await page.$eval("#browse .inspection", (el) => el.textContent!),
+    await page.$eval("#panel-tags", (el) => el.textContent!),
     /Unsigned/,
   );
   assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+  await page.click("#tab-endpoints");
   await page.click(".endpoint-details .exchange-link");
   assert.match(
     await page.$eval(".call[open] summary", (el) => el.textContent!),
@@ -644,6 +795,7 @@ async function checkPartialInventory(page: Page, origin: string) {
   assert.equal(await status("Search coverage"), "Unverified");
   await page.click(".workflow-checks summary");
   await set("unlisted");
+  await page.click(".mobile-session button");
   await page.click("#search");
   await page.waitForSelector("#study[aria-disabled=false]");
   await rendered(page);

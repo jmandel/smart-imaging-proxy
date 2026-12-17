@@ -133,8 +133,10 @@ function sha256(bytes: Uint8Array) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function jsonBytes(value: unknown) {
-  return textEncoder.encode(JSON.stringify(value, null, 2) + "\n");
+function jsonBytes(value: unknown): Uint8Array<ArrayBuffer> {
+  return textEncoder.encode(
+    JSON.stringify(value, null, 2) + "\n",
+  ) as Uint8Array<ArrayBuffer>;
 }
 
 function diagnosticReportResource(
@@ -304,6 +306,12 @@ interface ManifestStudy {
   }[];
 }
 
+export interface ManifestFileEntry {
+  path: string;
+  bytes: number;
+  sha256: string;
+}
+
 export interface DatasetPackage {
   name: string;
   version: string;
@@ -332,8 +340,9 @@ export interface DatasetPackage {
       role: string;
     }[];
     studies: ManifestStudy[];
-    fhirBundles: Record<string, string>;
+    fhirBundles: Record<string, ManifestFileEntry>;
   };
+  manifestBytes: Uint8Array<ArrayBuffer>;
   readme: string;
   files: PackageFile[];
 }
@@ -647,16 +656,32 @@ export function buildDatasetPackage(options?: {
     ),
   ]);
 
-  const fhirBundles: Record<string, string> = {
-    clinical: "fhir/clinical-bundle.json",
-    imagingAnchored: "fhir/imaging-bundle-anchored.json",
-    imagingIndependent: "fhir/imaging-bundle-independent.json",
+  const clinicalBytes = jsonBytes(clinicalBundle);
+  const imagingAnchoredBytes = jsonBytes(imagingAnchoredBundle);
+  const imagingIndependentBytes = jsonBytes(imagingIndependentBundle);
+
+  const fhirBundles: Record<string, ManifestFileEntry> = {
+    clinical: {
+      path: "fhir/clinical-bundle.json",
+      bytes: clinicalBytes.length,
+      sha256: sha256(clinicalBytes),
+    },
+    imagingAnchored: {
+      path: "fhir/imaging-bundle-anchored.json",
+      bytes: imagingAnchoredBytes.length,
+      sha256: sha256(imagingAnchoredBytes),
+    },
+    imagingIndependent: {
+      path: "fhir/imaging-bundle-independent.json",
+      bytes: imagingIndependentBytes.length,
+      sha256: sha256(imagingIndependentBytes),
+    },
   };
 
   const manifest: DatasetPackage["manifest"] = {
     dataset: DATASET_NAME,
     version: DATASET_VERSION,
-    generatedBy: "smart-imaging-reference (bun run export-dataset)",
+    generatedBy: "jmandel/smart-imaging-proxy (bun run export-dataset)",
     includeArt,
     issuers: {
       mrnSystem: MRN_SYSTEM,
@@ -712,21 +737,22 @@ export function buildDatasetPackage(options?: {
   };
 
   const readme = buildReadme(manifest);
+  const manifestBytes = jsonBytes(manifest);
 
   const orderedFiles: PackageFile[] = [
     { path: root + "README.md", content: textEncoder.encode(readme) },
-    { path: root + "manifest.json", content: jsonBytes(manifest) },
+    { path: root + "manifest.json", content: manifestBytes },
     {
       path: root + "fhir/clinical-bundle.json",
-      content: jsonBytes(clinicalBundle),
+      content: clinicalBytes,
     },
     {
       path: root + "fhir/imaging-bundle-anchored.json",
-      content: jsonBytes(imagingAnchoredBundle),
+      content: imagingAnchoredBytes,
     },
     {
       path: root + "fhir/imaging-bundle-independent.json",
-      content: jsonBytes(imagingIndependentBundle),
+      content: imagingIndependentBytes,
     },
     ...files,
   ];
@@ -735,6 +761,7 @@ export function buildDatasetPackage(options?: {
     name: DATASET_NAME,
     version: DATASET_VERSION,
     manifest,
+    manifestBytes,
     readme,
     files: orderedFiles,
   };
@@ -753,35 +780,139 @@ function defaultArchive() {
   return cachedDefault;
 }
 
-export function datasetRoute(path: string, origin: string): Response {
+function prefersHtml(accept?: string | null): boolean {
+  if (!accept) return false;
+  let htmlQ = -1;
+  let jsonQ = -1;
+  for (const part of accept.split(",")) {
+    const [media, ...params] = part
+      .split(";")
+      .map((s) => s.trim().toLowerCase());
+    const qParam = params.find((p) => p.startsWith("q="));
+    const q = qParam ? Number(qParam.slice(2)) : 1;
+    if (!Number.isFinite(q)) continue;
+    if (media === "text/html") htmlQ = Math.max(htmlQ, q);
+    if (media === "application/json") jsonQ = Math.max(jsonQ, q);
+  }
+  return htmlQ > 0 && htmlQ >= jsonQ;
+}
+
+function datasetHtml(
+  pkg: DatasetPackage,
+  origin: string,
+  zipBytes: number,
+  zipSha256: string,
+): string {
+  const esc = Bun.escapeHTML;
+  const released = pkg.manifest.studies.filter((s) => s.released);
+  const withheld = pkg.manifest.studies.filter((s) => !s.released);
+  const releasedInstances = released.reduce(
+    (n, s) => n + s.numberOfInstances,
+    0,
+  );
+  const withheldInstances = withheld.reduce(
+    (n, s) => n + s.numberOfInstances,
+    0,
+  );
+  const zipMb = (zipBytes / (1024 * 1024)).toFixed(1);
+  const zipHref = "/dataset/" + DATASET_NAME + ".zip";
+
+  const patientRows = pkg.manifest.patients
+    .map(
+      (p) =>
+        `<tr><td><code>${esc(p.clinicalId)}</code></td><td>${p.independentId ? `<code>${esc(p.independentId)}</code>` : "—"}</td><td>${esc(p.name)} (<code>${esc(p.dicomName)}</code>)</td><td><code>${esc(p.mrn)}</code></td><td>${esc(p.birthDate)}</td><td>${esc(p.gender)} / <code>${esc(p.dicomSex)}</code></td></tr>`,
+    )
+    .join("");
+
+  const studyRows = pkg.manifest.studies
+    .map((s) => {
+      const policy = !s.released
+        ? "Withheld (refusal test)"
+        : s.guardianVisible
+          ? "Released (Sam + guardian)"
+          : "Released (Sam)";
+      return `<tr><td><code>${esc(s.accession)}</code></td><td>${esc(s.description)}</td><td>${esc(s.modalities.join(", "))}</td><td>${s.numberOfSeries} / ${s.numberOfInstances}</td><td>${esc(policy)}</td><td><code>${esc(s.studyInstanceUid)}</code></td></tr>`;
+    })
+    .join("");
+
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connectathon Test Dataset · SMART Imaging</title><link rel="icon" href="/icon.svg"><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"></head><body><header class="wrap"><a href="/" class="brand"><img src="/icon.svg" width="30" height="30" alt="">SMART Imaging</a><nav class="dataset-nav"><a href="/s/demo">Demo sandbox</a><a href="/client">Reference client</a><a href="/llms.txt">llms.txt</a></nav></header><main class="wrap dataset-page">
+<h1>SMART Imaging Connectathon Test Dataset</h1>
+<p>Self-contained synthetic DICOM Part 10 studies and matching FHIR R4 transaction Bundles for loading into an external PACS, VNA, or FHIR server. Every identifier, MRN, assigning authority, birth date, sex, accession number, Study/Series/SOP UID, and timestamp matches between DICOM and FHIR.</p>
+<div class="dataset-hero">
+  <a class="dataset-btn primary" href="${zipHref}" download>Download ${DATASET_NAME}.zip (${zipMb} MB)</a>
+  <a class="dataset-btn" href="/dataset/manifest.json">manifest.json</a>
+  <a class="dataset-btn" href="/dataset/README.md">README.md</a>
+</div>
+<p class="dataset-meta">Version <code>${esc(pkg.version)}</code> · SHA-256 <code>${esc(zipSha256)}</code> · For JSON metadata send <code>Accept: application/json</code> to <code>${esc(origin)}/dataset</code>.</p>
+<div class="dataset-stats">
+  <div class="dataset-stat"><strong>${released.length} studies · ${releasedInstances} .dcm</strong><span>Released Sam Example (CT, MR, 2×CR)</span></div>
+  <div class="dataset-stat"><strong>${withheld.length} study · ${withheldInstances} .dcm</strong><span>Withheld 2021 CXR (access-control test)</span></div>
+  <div class="dataset-stat"><strong>3 FHIR R4 Bundles</strong><span>Clinical, Anchored, Independent (ris-987)</span></div>
+  <div class="dataset-stat"><strong>100% DICOM ↔ FHIR</strong><span>Matched MRN, DOB, sex, issuers &amp; UIDs</span></div>
+</div>
+<h2>Patients and assigning authorities</h2>
+<p>MRN system (FHIR <code>Patient.identifier.system</code> and DICOM <code>(0010,0021)</code> / <code>(0010,0024)</code>): <code>${esc(MRN_SYSTEM)}</code>.<br>Accession system (FHIR <code>ImagingStudy</code> / <code>DiagnosticReport</code> and DICOM <code>(0008,0051)</code>): <code>${esc(ACCESSION_SYSTEM)}</code>.</p>
+<div class="dataset-table-wrap"><table class="dataset-table"><thead><tr><th>Clinical ID</th><th>Independent RIS ID</th><th>Name</th><th>MRN</th><th>Birth Date</th><th>Gender / Sex</th></tr></thead><tbody>${patientRows}</tbody></table></div>
+<h2>Studies</h2>
+<div class="dataset-table-wrap"><table class="dataset-table"><thead><tr><th>Accession</th><th>Description</th><th>Modality</th><th>Series / Inst</th><th>Policy</th><th>Study Instance UID</th></tr></thead><tbody>${studyRows}</tbody></table></div>
+<h2>Quick load commands</h2>
+<p>Unzip <code>${DATASET_NAME}.zip</code>, enter the folder, then load the DICOM files into your PACS and the FHIR R4 transaction Bundles into your FHIR server (see <a href="/dataset/README.md">README.md</a> for Orthanc REST, STOW-RS, and verification checks):</p>
+<pre class="dataset-code"><code># 1. Load released DICOM studies via DCMTK storescu
+storescu -aec PACS_AE -aet CONNECTATHON +sd +r pacs.example.org 104 dicom/sam-example
+
+# 2. Load FHIR R4 Bundles (idempotent PUT transaction Bundles)
+curl -fsS -X POST -H "Content-Type: application/fhir+json" --data-binary @fhir/clinical-bundle.json http://localhost:8080/fhir
+curl -fsS -X POST -H "Content-Type: application/fhir+json" --data-binary @fhir/imaging-bundle-anchored.json http://localhost:8080/fhir
+
+# Or for an independent imaging FHIR server (Patient/ris-987 sharing MRN SEXAMPLE01):
+curl -fsS -X POST -H "Content-Type: application/fhir+json" --data-binary @fhir/imaging-bundle-independent.json http://ris.example.org/fhir</code></pre>
+<p>Need the larger geometric, RGB, and multiframe Art Example suite? Run <code>bun run export-dataset -- --include-art</code> from <a href="https://github.com/jmandel/smart-imaging-proxy">jmandel/smart-imaging-proxy</a>.</p>
+</main></body></html>`;
+}
+
+export function datasetRoute(
+  path: string,
+  origin: string,
+  accept?: string | null,
+): Response {
   const { pkg, zip, zipSha256 } = defaultArchive();
   if (path === "/dataset" || path === "/dataset/") {
-    return Response.json({
-      dataset: pkg.name,
-      version: pkg.version,
-      description:
-        "Self-contained synthetic DICOM Part 10 + FHIR R4 test dataset for external PACS, VNA, and FHIR servers.",
-      download: origin + "/dataset/" + DATASET_NAME + ".zip",
-      manifest: origin + "/dataset/manifest.json",
-      readme: origin + "/dataset/README.md",
-      zipBytes: zip.length,
-      zipSha256,
-      patients: pkg.manifest.patients,
-      studies: pkg.manifest.studies.map((s) => ({
-        id: s.id,
-        accession: s.accession,
-        studyInstanceUid: s.studyInstanceUid,
-        released: s.released,
-        guardianVisible: s.guardianVisible,
-        modalities: s.modalities,
-        series: s.numberOfSeries,
-        instances: s.numberOfInstances,
-        description: s.description,
-      })),
-    });
+    if (prefersHtml(accept))
+      return new Response(datasetHtml(pkg, origin, zip.length, zipSha256), {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          Vary: "Accept",
+        },
+      });
+    return Response.json(
+      {
+        dataset: pkg.name,
+        version: pkg.version,
+        description:
+          "Self-contained synthetic DICOM Part 10 + FHIR R4 test dataset for external PACS, VNA, and FHIR servers.",
+        download: origin + "/dataset/" + DATASET_NAME + ".zip",
+        manifest: origin + "/dataset/manifest.json",
+        readme: origin + "/dataset/README.md",
+        zipBytes: zip.length,
+        zipSha256,
+        patients: pkg.manifest.patients,
+        studies: pkg.manifest.studies.map((s) => ({
+          id: s.id,
+          accession: s.accession,
+          studyInstanceUid: s.studyInstanceUid,
+          released: s.released,
+          guardianVisible: s.guardianVisible,
+          modalities: s.modalities,
+          series: s.numberOfSeries,
+          instances: s.numberOfInstances,
+          description: s.description,
+        })),
+      },
+      { headers: { Vary: "Accept" } },
+    );
   }
   if (path === "/dataset/manifest.json")
-    return Response.json(pkg.manifest, {
+    return new Response(pkg.manifestBytes, {
       headers: { "Content-Type": "application/json; charset=utf-8" },
     });
   if (path === "/dataset/README.md")

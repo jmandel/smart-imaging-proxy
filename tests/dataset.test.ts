@@ -395,11 +395,32 @@ test("/examples/search.json conforms to SmartImagingStudy and /examples/metadata
 
 test("dataset export package and /dataset server routes match 100% between FHIR and DICOM", async () => {
   const origin = local();
-  const infoRes = await fetch(origin + "/dataset");
+  const infoRes = await fetch(origin + "/dataset", {
+    headers: { Accept: "application/json" },
+  });
   expect(infoRes.status).toBe(200);
+  expect(infoRes.headers.get("content-type")).toContain("application/json");
+  expect(infoRes.headers.get("vary")).toBe("Accept");
   const info = (await infoRes.json()) as any;
   expect(info.dataset).toBe(DATASET_NAME);
   expect(info.download).toBe(origin + "/dataset/" + DATASET_NAME + ".zip");
+
+  // Browser Accept: text/html gets a readable HTML landing page
+  const htmlRes = await fetch(origin + "/dataset", {
+    headers: {
+      Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    },
+  });
+  expect(htmlRes.status).toBe(200);
+  expect(htmlRes.headers.get("content-type")).toContain("text/html");
+  expect(htmlRes.headers.get("vary")).toBe("Accept");
+  const html = await htmlRes.text();
+  expect(html).toContain("/dataset/" + DATASET_NAME + ".zip");
+  expect(html).toContain("/dataset/manifest.json");
+  expect(html).toContain("/dataset/README.md");
+  expect(html).toContain("storescu");
+  expect(html).toContain("SEXAMPLE01");
+  expect(html).toContain("ris-987");
 
   const [manifestRes, readmeRes, zipRes] = await Promise.all([
     fetch(info.manifest),
@@ -411,6 +432,7 @@ test("dataset export package and /dataset server routes match 100% between FHIR 
   expect(zipRes.status).toBe(200);
   expect(zipRes.headers.get("content-type")).toBe("application/zip");
 
+  const servedManifestBytes = new Uint8Array(await manifestRes.arrayBuffer());
   const zipBytes = new Uint8Array(await zipRes.arrayBuffer());
   expect(zipBytes.length).toBe(info.zipBytes);
   expect(createHash("sha256").update(zipBytes).digest("hex")).toBe(
@@ -419,12 +441,33 @@ test("dataset export package and /dataset server routes match 100% between FHIR 
   // PKZIP magic bytes PK\x03\x04
   expect([...zipBytes.slice(0, 4)]).toEqual([0x50, 0x4b, 0x03, 0x04]);
 
-  // Verify deterministic build matches server zip byte-for-byte
+  // Verify deterministic build matches server zip and manifest byte-for-byte
   const pkg = buildDatasetPackage();
   expect(Buffer.compare(buildZip(pkg.files), zipBytes)).toBe(0);
+  expect(pkg.manifest.generatedBy).toContain("jmandel/smart-imaging-proxy");
 
   const byPath = new Map(pkg.files.map((f) => [f.path, f.content]));
   const root = DATASET_NAME + "/";
+  expect(
+    Buffer.compare(servedManifestBytes, byPath.get(root + "manifest.json")!),
+  ).toBe(0);
+
+  // Verify SHA-256 checksums for all 3 FHIR Bundles in manifest.json
+  for (const key of ["clinical", "imagingAnchored", "imagingIndependent"]) {
+    const entry = pkg.manifest.fhirBundles[key];
+    const bytes = byPath.get(root + entry.path)!;
+    expect(bytes).toBeTruthy();
+    expect(entry.bytes).toBe(bytes.length);
+    expect(entry.sha256).toBe(createHash("sha256").update(bytes).digest("hex"));
+  }
+
+  // Verify client guide documents patient/Patient.rs and mixed llms.txt encodes _include consistently
+  const clientGuide = await (await fetch(origin + "/guides/client.txt")).text();
+  expect(clientGuide).toContain("patient/Patient.rs");
+  expect(clientGuide).toContain("Patient?identifier=");
+  const mixedGuide = await (await fetch(origin + "/s/mixed/llms.txt")).text();
+  expect(mixedGuide).toContain("_include=ImagingStudy%3Aendpoint");
+  expect(mixedGuide).not.toContain("_include=ImagingStudy:endpoint");
   const clinicalBundle = JSON.parse(
     new TextDecoder().decode(byPath.get(root + "fhir/clinical-bundle.json")!),
   );

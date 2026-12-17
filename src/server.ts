@@ -233,7 +233,11 @@ function guide(base: string, s: Settings) {
       ? [
           "  GET " +
             d.secondaryBase +
-            "/ImagingStudy?patient=ris-987&_include=ImagingStudy:endpoint",
+            "/ImagingStudy?" +
+            new URLSearchParams({
+              patient: "ris-987",
+              _include: "ImagingStudy:endpoint",
+            }),
         ]
       : []),
     ...(d.artStudies
@@ -379,7 +383,7 @@ export function start(
       if (p === "/report.js") return script("report");
       if (p.startsWith("/examples/")) return example(p);
       if (p === "/dataset" || p.startsWith("/dataset/"))
-        return datasetRoute(p, origin);
+        return datasetRoute(p, origin, req.headers.get("accept"));
       if (["/server-setup", "/setup/"].includes(p))
         return Response.redirect(origin + "/setup" + u.search);
       if (["/register", "/sandbox"].includes(p))

@@ -140,7 +140,8 @@ function Saved() {
           modal.current?.showModal();
         }}
       >
-        Saved setups {items.length + profiles.length + extra || ""}
+        Saved<span className="saved-label"> setups</span>{" "}
+        {items.length + profiles.length + extra || ""}
       </button>
       {error && (
         <small role="alert">

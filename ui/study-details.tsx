@@ -1,5 +1,27 @@
-import { useViewer, type Report } from "./viewer-store";
+import { useState, type ReactNode } from "react";
+import { studyPreview } from "./inspect";
+import { set, useViewer, type Report } from "./viewer-store";
 import { reportMatch } from "./clinical-links";
+export function Copy({ value, label }: { value: string; label: string }) {
+  const [copied, show] = useState(false);
+  return (
+    <button
+      type="button"
+      className="smallcopy"
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(value);
+          show(true);
+          setTimeout(() => show(false), 1800);
+        } catch {
+          set({ error: "Select and copy the displayed value manually." });
+        }
+      }}
+    >
+      {copied ? "Copied" : label}
+    </button>
+  );
+}
 export function Exchange({ id }: { id?: string }) {
   const index = useViewer((s) => s.calls.findIndex((c) => c.traceId === id));
   if (index < 0) return null;
@@ -56,35 +78,45 @@ function ReportBody({ report }: { report: Report }) {
   let text = "";
   if (attachment && attachment.length < 100000) {
     try {
-      text = new TextDecoder().decode(
-        Uint8Array.from(atob(attachment), (c) => c.charCodeAt(0)),
-      );
+      text = new TextDecoder()
+        .decode(Uint8Array.from(atob(attachment), (c) => c.charCodeAt(0)))
+        .replace(/\r\n?/g, "\n")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
     } catch {}
   }
   return (
-    <details className="clinical-report">
-      <summary>
-        Clinical report ·{" "}
-        {report.conclusion || concept(report.code) || "View report"}
-      </summary>
-      <p>
-        {[concept(report.code), report.status, report.effectiveDateTime]
-          .filter(Boolean)
-          .join(" · ")}
-      </p>
-      <Facts
-        values={{
-          Issued: report.issued,
-          "Performed by": refs(report.performer),
-          "Interpreted by": refs(report.resultsInterpreter),
-          Accession: report.identifier?.find?.((v) =>
-            v?.type?.coding?.some?.((c) => c.code === "ACSN"),
-          )?.value,
-        }}
-      />
-      <Exchange id={report.traceId} />
-      {text && <p className="report-text">{text}</p>}
-    </details>
+    <section className="clinical-report card">
+      <div className="report-heading">
+        <h2>Clinical report</h2>
+        <span>
+          {[concept(report.code), report.status, report.effectiveDateTime]
+            .filter(Boolean)
+            .join(" · ")}
+        </span>
+      </div>
+      {report.conclusion && <h3>{report.conclusion}</h3>}
+      {text && (
+        <div className="report-text">
+          {text.split("\n\n").map((paragraph, i) => (
+            <p key={i}>{paragraph}</p>
+          ))}
+        </div>
+      )}
+      <div className="report-footer">
+        <Facts
+          values={{
+            Issued: report.issued,
+            "Performed by": refs(report.performer),
+            "Interpreted by": refs(report.resultsInterpreter),
+            Accession: report.identifier?.find?.((v) =>
+              v?.type?.coding?.some?.((c) => c.code === "ACSN"),
+            )?.value,
+          }}
+        />
+        <Exchange id={report.traceId} />
+      </div>
+    </section>
   );
 }
 
@@ -120,8 +152,16 @@ function Facts({ values }: { values: Record<string, string | undefined> }) {
   );
 }
 
-export function StudyDetails({ selected }: { selected: StudyResult }) {
-  const { resource: r, resolve, endpoint, traceId } = selected;
+export function StudyDetails({
+  selected,
+  tags,
+  retrieval,
+}: {
+  selected: StudyResult;
+  tags: ReactNode;
+  retrieval: ReactNode;
+}) {
+  const { resource: r, traceId } = selected;
   const procedure = r.procedureReference;
   const contained = procedure?.reference?.startsWith("#")
     ? r.contained?.find(
@@ -150,6 +190,116 @@ export function StudyDetails({ selected }: { selected: StudyResult }) {
     Interpreter: refs(r.interpreter),
     Order: refs(r.basedOn),
   };
+  const hasTags = useViewer((s) => !!s.parts[s.frame]?.header);
+  const [active, choose] = useState("");
+  const tabs = [
+    { id: "source", label: "FHIR ImagingStudy" },
+    ...(Object.values(facts).some(Boolean)
+      ? [{ id: "context", label: "Clinical context" }]
+      : []),
+    { id: "endpoints", label: "Endpoints" },
+    ...(hasTags ? [{ id: "tags", label: "DICOM tags" }] : []),
+    ...(selected.retrievable
+      ? [{ id: "retrieval", label: "Custom retrieval" }]
+      : []),
+  ];
+  const current = tabs.find((t) => t.id === active);
+  function focus(id: string) {
+    document.getElementById("tab-" + id)?.focus();
+  }
+  function close() {
+    focus(active);
+    choose("");
+  }
+  return (
+    <section
+      className="protocol card"
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && current) close();
+      }}
+    >
+      <div className="inspect-bar">
+        <span>Inspect</span>
+        <div role="tablist" aria-label="Protocol inspector">
+          {tabs.map(({ id, label }, i) => (
+            <button
+              key={id}
+              id={"tab-" + id}
+              role="tab"
+              aria-controls={"panel-" + id}
+              aria-selected={active === id}
+              tabIndex={id === (current ?? tabs[0]).id ? 0 : -1}
+              onClick={() => choose(active === id ? "" : id)}
+              onKeyDown={(e) => {
+                const n = tabs.length;
+                const next: Record<string, number> = {
+                  ArrowLeft: (i + n - 1) % n,
+                  ArrowRight: (i + 1) % n,
+                  Home: 0,
+                  End: n - 1,
+                };
+                if (Object.hasOwn(next, e.key)) {
+                  e.preventDefault();
+                  focus(tabs[next[e.key]].id);
+                }
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {tabs.map(({ id }) => (
+        <div
+          key={id}
+          role="tabpanel"
+          id={"panel-" + id}
+          aria-labelledby={"tab-" + id}
+          hidden={active !== id}
+          tabIndex={0}
+        >
+          {active === id && (
+            <>
+              <button
+                className="close-panel"
+                aria-label="Close inspector"
+                onClick={close}
+              >
+                ×
+              </button>
+              {id === "source" && <StudySource selected={selected} />}
+              {id === "context" && (
+                <div className="clinical-context">
+                  <Facts values={facts} />
+                  <Exchange id={traceId} />
+                </div>
+              )}
+              {id === "endpoints" && <Endpoints selected={selected} />}
+              {id === "tags" && tags}
+              {id === "retrieval" && retrieval}
+            </>
+          )}
+        </div>
+      ))}
+    </section>
+  );
+}
+function StudySource({ selected }: { selected: StudyResult }) {
+  const json = studyPreview(selected.resource);
+  return (
+    <div className="study-source">
+      <Copy label="Copy JSON" value={json} />
+      <p>
+        From the search response. Patient references and endpoint addresses are
+        hidden.
+      </p>
+      <pre tabIndex={0}>{json}</pre>
+    </div>
+  );
+}
+function Endpoints({ selected }: { selected: StudyResult }) {
+  const { resource: r, resolve, endpoint, traceId } = selected;
+  const series = r.series ?? [];
   const root = endpoint(r);
   const sources = [r, ...series];
   const references = [
@@ -164,117 +314,108 @@ export function StudyDetails({ selected }: { selected: StudyResult }) {
     ),
   ];
   return (
-    <>
-      {Object.values(facts).some(Boolean) && (
-        <details className="inspection clinical-context">
-          <summary>Clinical context</summary>
-          <Facts values={facts} />
-          <Exchange id={traceId} />
-        </details>
-      )}
-      <details className="inspection endpoint-details">
-        <summary>Study search and retrieval links</summary>
-        <p>Imaging FHIR · {selected.imaging}</p>
-        <Exchange id={traceId} />
-        <dl className="study-facts">
-          {sources.map((g, i) => {
-            const target = selected.chosenReference(g);
-            const index = target ? references.indexOf(target) : -1;
-            return (
-              <div key={i}>
-                <dt>
-                  {i
-                    ? series[i - 1].description?.replace(/^SYNTHETIC: /, "") ||
-                      "Series " + i
-                    : "Study"}
-                </dt>
-                <dd>
-                  {target
-                    ? "Endpoint " + (index + 1)
-                    : i && root
-                      ? "Uses study endpoint"
-                      : "No direct WADO-RS link"}
-                </dd>
-              </div>
-            );
-          })}
-        </dl>
-        {references.map((ref, i) => {
-          const e = resolve(ref);
-          const linked = e?.resourceType === "Endpoint";
-          const source = ref.startsWith("#")
-            ? "Contained in study"
-            : ref.startsWith("urn:")
-              ? "Bundle fullUrl"
-              : /^https?:/.test(ref)
-                ? "Absolute reference"
-                : "Relative to imaging FHIR";
-          let origin;
-          if (linked && e.address)
-            try {
-              origin = new URL(e.address).origin + "/…";
-            } catch {
-              origin = "Invalid address";
-            }
+    <div className="endpoint-details">
+      {" "}
+      <p>Imaging FHIR · {selected.imaging}</p>
+      <Exchange id={traceId} />
+      <dl className="study-facts">
+        {sources.map((g, i) => {
+          const target = selected.chosenReference(g);
+          const index = target ? references.indexOf(target) : -1;
           return (
-            <details key={ref}>
-              <summary>
-                Endpoint {i + 1} ·{" "}
-                {linked
-                  ? coding(e.connectionType) || "Unknown type"
-                  : "Unresolved"}
-              </summary>
-              <Facts
-                values={{
-                  Resolution: source,
-                  Reference: /^(urn:uuid:|#|Endpoint\/)[\w.-]+$/.test(ref)
-                    ? ref
-                    : "See redacted search response",
-                  Name: e?.name,
-                  Status: e?.status,
-                  Connection: coding(e?.connectionType),
-                  Payload: join(e?.payloadType?.map?.(concept) ?? []),
-                  "Media types": join(
-                    Array.isArray(e?.payloadMimeType) ? e.payloadMimeType : [],
-                  ),
-                  Destination: origin,
-                }}
-              />
-              {linked ? (
-                <>
-                  <p className="endpoint-note">
-                    Path, query and headers hidden to protect access details.
-                  </p>
-                  <details className="endpoint-source">
-                    <summary>Inspect FHIR Endpoint</summary>
-                    <pre>
-                      {JSON.stringify(
-                        {
-                          resourceType: e.resourceType,
-                          id: e.id,
-                          status: e.status,
-                          name: e.name,
-                          connectionType: e.connectionType,
-                          payloadType: e.payloadType,
-                          payloadMimeType: e.payloadMimeType,
-                          address: origin,
-                        },
-                        null,
-                        2,
-                      )}
-                    </pre>
-                  </details>
-                </>
-              ) : (
-                <p>
-                  No matching Endpoint on this search page. Check the included
-                  and contained resources.
-                </p>
-              )}
-            </details>
+            <div key={i}>
+              <dt>
+                {i
+                  ? series[i - 1].description?.replace(/^SYNTHETIC: /, "") ||
+                    "Series " + i
+                  : "Study"}
+              </dt>
+              <dd>
+                {target
+                  ? "Endpoint " + (index + 1)
+                  : i && root
+                    ? "Uses study endpoint"
+                    : "No direct WADO-RS link"}
+              </dd>
+            </div>
           );
         })}
-      </details>
-    </>
+      </dl>
+      {references.map((ref, i) => {
+        const e = resolve(ref);
+        const linked = e?.resourceType === "Endpoint";
+        const source = ref.startsWith("#")
+          ? "Contained in study"
+          : ref.startsWith("urn:")
+            ? "Bundle fullUrl"
+            : /^https?:/.test(ref)
+              ? "Absolute reference"
+              : "Relative to imaging FHIR";
+        let origin;
+        if (linked && e.address)
+          try {
+            origin = new URL(e.address).origin + "/…";
+          } catch {
+            origin = "Invalid address";
+          }
+        return (
+          <details key={ref}>
+            <summary>
+              Endpoint {i + 1} ·{" "}
+              {linked
+                ? coding(e.connectionType) || "Unknown type"
+                : "Unresolved"}
+            </summary>
+            <Facts
+              values={{
+                Resolution: source,
+                Reference: /^(urn:uuid:|#|Endpoint\/)[\w.-]+$/.test(ref)
+                  ? ref
+                  : "See redacted search response",
+                Name: e?.name,
+                Status: e?.status,
+                Connection: coding(e?.connectionType),
+                Payload: join(e?.payloadType?.map?.(concept) ?? []),
+                "Media types": join(
+                  Array.isArray(e?.payloadMimeType) ? e.payloadMimeType : [],
+                ),
+                Destination: origin,
+              }}
+            />
+            {linked ? (
+              <>
+                <p className="endpoint-note">
+                  Path, query and headers hidden to protect access details.
+                </p>
+                <details className="endpoint-source">
+                  <summary>Inspect FHIR Endpoint</summary>
+                  <pre>
+                    {JSON.stringify(
+                      {
+                        resourceType: e.resourceType,
+                        id: e.id,
+                        status: e.status,
+                        name: e.name,
+                        connectionType: e.connectionType,
+                        payloadType: e.payloadType,
+                        payloadMimeType: e.payloadMimeType,
+                        address: origin,
+                      },
+                      null,
+                      2,
+                    )}
+                  </pre>
+                </details>
+              </>
+            ) : (
+              <p>
+                No matching Endpoint on this search page. Check the included and
+                contained resources.
+              </p>
+            )}
+          </details>
+        );
+      })}
+    </div>
   );
 }

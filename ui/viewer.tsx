@@ -1,5 +1,5 @@
-import { Exchange, StudyDetails, ClinicalReport } from "./study-details";
-import { StudyPicker } from "./study-picker";
+import { Copy, Exchange, StudyDetails, ClinicalReport } from "./study-details";
+import { StudyLabel, StudyPicker } from "./study-picker";
 import { Featured, IdentityTools, Share, Submission } from "./sharing";
 import {
   review,
@@ -19,7 +19,7 @@ import { Edition, SlicePrint } from "./art";
 import type { Algorithm } from "./client-key";
 import { Header } from "./header";
 import { createRoot } from "react-dom/client";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import {
   useViewer,
   runChecks,
@@ -41,6 +41,8 @@ import {
   search,
   retrieve,
   previewStudy,
+  loadSeries,
+  get,
   select,
   display,
   labels,
@@ -49,26 +51,6 @@ import {
 const ig = "https://build.fhir.org/ig/argonautproject/smart-imaging/en/";
 const spec = ig + "specification.html#";
 const smart = "https://hl7.org/fhir/smart-app-launch/";
-function Copy({ value, label }: { value: string; label: string }) {
-  const [copied, show] = useState(false);
-  return (
-    <button
-      type="button"
-      className="smallcopy"
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(value);
-          show(true);
-          setTimeout(() => show(false), 1800);
-        } catch {
-          set({ error: "Select and copy the displayed value manually." });
-        }
-      }}
-    >
-      {copied ? "Copied" : label}
-    </button>
-  );
-}
 function Setup() {
   const { iss, backend, signed, alg, scope, busy, override, useKeyURL } =
     useViewer();
@@ -404,6 +386,16 @@ function ServerPicker({
   );
 }
 
+function ConnectionName() {
+  const { profileName, iss, connectionMode } = useViewer();
+  return (
+    <>
+      {profileName || (preset(iss) ? "Reference sandbox" : "External server")} ·{" "}
+      {connectionMode}
+    </>
+  );
+}
+
 function Connection() {
   const {
     scope,
@@ -463,7 +455,7 @@ function Connection() {
   const step = picking ? 0 : connected && !editing ? 2 : 1;
   return (
     <section
-      className="card connection"
+      className={"card connection" + (step === 2 ? " established" : "")}
       id="connection"
       aria-label="Server connection"
     >
@@ -475,7 +467,9 @@ function Connection() {
               aria-current={i === step ? "step" : undefined}
               className={i < step ? "complete" : ""}
             >
-              <span aria-hidden="true">{i < step ? "✓" : i + 1}</span>
+              <span aria-hidden="true">
+                {i < step || step === 2 ? "✓" : i + 1}
+              </span>
               {label}
             </li>
           ),
@@ -506,9 +500,7 @@ function Connection() {
         <div className="row client-target">
           <div>
             <b>
-              {profileName ||
-                (builtIn ? "Reference sandbox" : "External server")}{" "}
-              · {connectionMode}
+              <ConnectionName />
             </b>
             <code className="selected-server">{iss}</code>
           </div>
@@ -939,9 +931,9 @@ function Calls() {
   );
 }
 function Progress() {
+  const viewer = useViewer();
+  const { steps, status } = viewer.displayedWorkflow ?? viewer;
   const {
-    steps,
-    status,
     error,
     busy,
     retry,
@@ -952,11 +944,21 @@ function Progress() {
     tokenEndpoint,
     usedOverride,
     coverage,
-  } = useViewer();
+  } = viewer;
+  const details = steps.map(({ detail, active }, i) => {
+    if (active || !connected) return detail;
+    if (i === 0)
+      return (
+        grantContext.length +
+        (grantContext.length === 1 ? " imaging server" : " imaging servers")
+      );
+    if (i === 1) return "Access granted";
+    if (i === 3) return detail.split(" · ")[0];
+    return detail;
+  });
   return (
-    <section className="card steps" data-error={!!error}>
-      <h2>API workflow</h2>
-      <ol id="steps">
+    <section className="card steps">
+      <ol id="steps" aria-label="API workflow">
         {labels.map((name, i) => (
           <li
             key={name}
@@ -983,48 +985,74 @@ function Progress() {
                   Spec ↗
                 </a>
               )}
-              <small>{steps[i]?.detail}</small>
+              <small title={steps[i]?.detail}>{details[i]}</small>
             </div>
           </li>
         ))}
       </ol>
-      {grantContext.length > 0 && (
-        <details className="inspection">
-          <summary>Discovery and granted access</summary>
-          <p>
-            Clinical FHIR · {iss}
-            <br />
-            Token endpoint · {tokenEndpoint}
-          </p>
-          {grantContext.map((g) => (
-            <p key={g.imaging}>
-              {usedOverride
-                ? "Manual override"
-                : g.imaging === iss.replace(/\/+$/, "")
-                  ? "Shared FHIR base"
-                  : "Associated imaging server"}{" "}
-              · {g.imaging}
+      <div className="session" id="session-actions">
+        <p id="status" role="status">
+          {status}
+        </p>
+        {calls.length > 0 && (
+          <a className="inspector-link" href="#requests">
+            Inspect API requests ({calls.length}) ↓
+          </a>
+        )}
+        <button
+          id="search"
+          hidden={!connected}
+          disabled={busy}
+          onClick={() => task(search)}
+        >
+          Search again
+        </button>
+        <button
+          id="reset"
+          hidden={!connected}
+          disabled={busy}
+          onClick={() => location.replace("/client")}
+        >
+          Disconnect
+        </button>
+        {grantContext.length > 0 && (
+          <details className="inspection">
+            <summary>Discovery &amp; granted access</summary>
+            <p>
+              Clinical FHIR · {iss}
               <br />
-              {g.imaging === g.patientBase
-                ? "Local patient IDs"
-                : "Patient references point to"}{" "}
-              · {g.patientBase || g.imaging}
-              <br />
-              Patient · {g.patient}
-              <br />
-              Scopes · {g.scope || "See token response"}
+              Token endpoint · {tokenEndpoint}
             </p>
-          ))}
-          {["SMART discovery", "Token exchange"].map((operation) => (
-            <div key={operation}>
-              {operation}{" "}
-              <Exchange
-                id={calls.findLast((c) => c.operation === operation)?.traceId}
-              />
-            </div>
-          ))}
-        </details>
-      )}
+            {grantContext.map((g) => (
+              <p key={g.imaging}>
+                {usedOverride
+                  ? "Manual override"
+                  : g.imaging === iss.replace(/\/+$/, "")
+                    ? "Shared FHIR base"
+                    : "Associated imaging server"}{" "}
+                · {g.imaging}
+                <br />
+                {g.imaging === g.patientBase
+                  ? "Local patient IDs"
+                  : "Patient references point to"}{" "}
+                · {g.patientBase || g.imaging}
+                <br />
+                Patient · {g.patient}
+                <br />
+                Scopes · {g.scope || "See token response"}
+              </p>
+            ))}
+            {["SMART discovery", "Token exchange"].map((operation) => (
+              <div key={operation}>
+                {operation}{" "}
+                <Exchange
+                  id={calls.findLast((c) => c.operation === operation)?.traceId}
+                />
+              </div>
+            ))}
+          </details>
+        )}
+      </div>
       {coverage
         .filter((row) => row.result !== "Passed")
         .map((row) => (
@@ -1034,210 +1062,250 @@ function Progress() {
             {row.detail} <Exchange id={row.requestId} />
           </p>
         ))}
-      <p id="status" role="status">
-        {status}
-      </p>
       <div id="error" role="alert" hidden={!error}>
         {error}
       </div>
-      <button
-        id="search"
-        hidden={!connected}
-        disabled={busy}
-        onClick={() => task(search)}
-      >
-        Search again
-      </button>
       {retry && (
         <button id="retry" disabled={busy} onClick={() => task(retry)}>
           Retry
         </button>
       )}
-      <button
-        id="reset"
-        hidden={!connected}
-        disabled={busy}
-        onClick={() => location.replace("/client")}
-      >
-        Disconnect
-      </button>
     </section>
   );
 }
-function Controls() {
-  const {
-    studies,
-    study,
-    series,
-    instance,
-    encoding,
-    busy,
-    previewOnly,
-    partial,
-    parts,
-  } = useViewer();
-  const selected = studies[Number(study)];
+function Workspace() {
+  const { studies, study, busy, partial, parts, frame, loadedSeries } =
+    useViewer();
+  const selected = studies[+study];
   const options = selected?.resource.series || [];
-  const instances =
-    series === "" ? [] : options[Number(series)]?.instance || [];
+  const active = options.findIndex(
+    (g) =>
+      loadedSeries.includes(g.uid) && g.uid === parts[frame]?.header?.series,
+  );
+  const multiple = options.length > 1;
+  const complete = options.every((g) => loadedSeries.includes(g.uid));
+  if (!selected) return null;
   return (
-    <div id="controls" hidden={!studies.length}>
-      {selected && (
-        <StudyPicker
-          studies={studies}
-          index={Number(study)}
-          busy={busy}
-          onSelect={(i) => {
-            set({ study: String(i), series: "", instance: "" });
-            task(previewStudy);
-          }}
-        />
-      )}
-      {studies.some((s) => s.wrongPatient) && (
-        <p role="alert">
-          A study has a missing or unexpected patient reference. Its images are
-          blocked and excluded from retrieval checks.
-        </p>
-      )}
-      <ClinicalReport />
-      {selected && !selected.wrongPatient && (
-        <StudyDetails key={study} selected={selected} />
-      )}
-      {partial && <p role="alert">{partial}</p>}
-      {selected?.retrievable && !busy && (series !== "" || !parts.length) && (
-        <div className="load-images">
-          {previewOnly && <small>Preview · one instance</small>}
-          {previewOnly &&
-            instances.length > 1 &&
-            [-1, 1].map((delta) => (
-              <button
-                key={delta}
-                aria-label={
-                  delta < 0 ? "Load previous instance" : "Load next instance"
-                }
-                disabled={
-                  +instance + delta < 0 || +instance + delta >= instances.length
-                }
-                onClick={() => {
-                  set({ instance: String(+instance + delta) });
-                  task(async () => {
-                    await retrieve();
-                    set({ previewOnly: true });
-                  });
-                }}
-              >
-                {delta < 0 ? "←" : "→"}
-              </button>
-            ))}
-          {series !== "" && instance !== "" && instances.length > 1 && (
-            <button
-              onClick={() => {
-                set({ instance: "" });
-                task(retrieve);
-              }}
-            >
-              Load series
-            </button>
-          )}
-          <button
-            id="whole-study"
-            onClick={() => {
-              set({ series: "", instance: "" });
-              task(retrieve);
-            }}
-          >
-            Retrieve whole study
-          </button>
-        </div>
-      )}
-      <details className="retrieval" hidden={!selected?.retrievable}>
-        <summary>Retrieve a series, instance or different encoding</summary>
-        <div className="inputs">
-          <label>
-            Series
-            <select
-              id="series"
-              value={series}
-              disabled={busy}
-              onChange={(e) => select(e.target.value, "")}
-            >
-              <option value="">Whole study</option>
-              {options.map((s, i) => (
-                <option
-                  key={i}
-                  value={i}
-                  disabled={
-                    !selected?.endpoint(selected.resource) &&
-                    !selected?.endpoint(s)
-                  }
+    <div className="board">
+      <StudyPicker
+        studies={studies}
+        index={Number(study)}
+        busy={busy}
+        onSelect={(i) => {
+          task(() => previewStudy(String(i)));
+        }}
+      />
+
+      <div className="stage">
+        <section className="card studies" aria-label="Study viewer">
+          <div id="controls">
+            <StudyLabel result={selected} index={+study} multiple={false} />
+            {studies.some((s) => s.wrongPatient) && (
+              <p role="alert">
+                A study has a missing or unexpected patient reference. Its
+                images are blocked and excluded from retrieval checks.
+              </p>
+            )}
+            {partial && <p role="alert">{partial}</p>}
+            {selected.retrievable && options.length === 1 && (
+              <div className="single-series">
+                {options[0].description?.replace(/^SYNTHETIC: /i, "") ||
+                  "Series 1"}
+              </div>
+            )}
+            {selected.retrievable && multiple && (
+              <div className="load-images">
+                <select
+                  id="series-switcher"
+                  aria-label="Series to display"
+                  disabled={busy}
+                  value={active}
+                  onChange={(e) => {
+                    const i = +e.target.value;
+                    task(() => loadSeries(i));
+                  }}
                 >
-                  {s.description || "Series " + (i + 1)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Instance
-            <select
-              id="instance"
-              value={instance}
-              disabled={busy}
-              onChange={(e) => select(series, e.target.value)}
-            >
-              <option value="">
-                {series === "" ? "All instances" : "Whole series"}
-              </option>
-              {instances.map((v, i) => (
-                <option key={i} value={i}>
-                  Instance {v.number ?? i + 1}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        <div className="inputs">
-          <label>
-            Transfer syntax
-            <select
-              id="encoding"
-              value={encoding}
-              disabled={busy}
-              onChange={(e) => set({ encoding: e.target.value })}
-            >
-              <option value="">DICOM default</option>
-              <option value="1.2.840.10008.1.2.1">
-                Explicit VR Little Endian
-              </option>
-              <option value="1.2.840.10008.1.2.5">RLE Lossless</option>
-              <option value="*">Any supported syntax</option>
-            </select>
-          </label>
-          <button
-            id="retrieve"
-            className="primary"
-            disabled={busy}
-            onClick={() => task(retrieve)}
-          >
-            Retrieve
-          </button>
-        </div>
-      </details>
+                  {active < 0 && (
+                    <option value={-1} disabled>
+                      Choose series
+                    </option>
+                  )}
+                  {options.map((g, i) => (
+                    <option
+                      key={g.uid}
+                      value={i}
+                      disabled={
+                        !g.uid ||
+                        !(
+                          selected.endpoint(g) ||
+                          selected.endpoint(selected.resource)
+                        )
+                      }
+                    >
+                      {g.description?.replace(/^SYNTHETIC: /i, "") ||
+                        "Series " + (i + 1)}
+                      {(g.numberOfInstances ?? g.instance?.length) != null &&
+                        " (" +
+                          (g.numberOfInstances ?? g.instance?.length) +
+                          ")"}
+                    </option>
+                  ))}
+                </select>
+                {!complete && (
+                  <button
+                    id="whole-study"
+                    className="primary"
+                    disabled={busy}
+                    onClick={() =>
+                      task(() => retrieve({ study, series: "", instance: "" }))
+                    }
+                  >
+                    Retrieve whole study
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+          <Images hasSwitcher={multiple} />
+        </section>
+        <ClinicalReport />
+        {!selected.wrongPatient && (
+          <StudyDetails
+            selected={selected}
+            tags={<DicomTags />}
+            retrieval={<Retrieval />}
+          />
+        )}
+      </div>
     </div>
   );
 }
-function Images() {
-  const { parts, frame, pixels, message, busy, frameIndex } = useViewer();
+function Retrieval() {
+  const { studies, study, series, instance, encoding, busy } = useViewer();
+  const selected = studies[+study];
+  const options = selected.resource.series || [];
+  const instances = series === "" ? [] : options[+series]?.instance || [];
+  return (
+    <div className="retrieval">
+      <div className="inputs">
+        <label>
+          Series
+          <select
+            id="series"
+            value={series}
+            disabled={busy}
+            onChange={(e) => select(e.target.value, "")}
+          >
+            <option value="">Whole study</option>
+            {options.map((s, i) => (
+              <option
+                key={i}
+                value={i}
+                disabled={
+                  !selected?.endpoint(selected.resource) &&
+                  !selected?.endpoint(s)
+                }
+              >
+                {s.description || "Series " + (i + 1)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Instance
+          <select
+            id="instance"
+            value={instance}
+            disabled={busy}
+            onChange={(e) => select(series, e.target.value)}
+          >
+            <option value="">
+              {series === "" ? "All instances" : "Whole series"}
+            </option>
+            {instances.map((v, i) => (
+              <option key={i} value={i}>
+                Instance {v.number ?? i + 1}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="inputs">
+        <label>
+          Transfer syntax
+          <select
+            id="encoding"
+            value={encoding}
+            disabled={busy}
+            onChange={(e) => set({ encoding: e.target.value })}
+          >
+            <option value="">DICOM default</option>
+            <option value="1.2.840.10008.1.2.1">
+              Explicit VR Little Endian
+            </option>
+            <option value="1.2.840.10008.1.2.5">RLE Lossless</option>
+            <option value="*">Any supported syntax</option>
+          </select>
+        </label>
+        <button
+          id="retrieve"
+          className="primary"
+          disabled={busy}
+          onClick={() => task(retrieve)}
+        >
+          Retrieve
+        </button>
+      </div>
+    </div>
+  );
+}
+function Images({ hasSwitcher }: { hasSwitcher: boolean }) {
+  const { parts, frame, pixels, message, busy, checking, frameIndex } =
+    useViewer();
   const seriesChoices = new Map<string, number>();
-  parts.forEach((p, i) => {
-    const uid = p.header?.series;
-    if (uid && !seriesChoices.has(uid)) seriesChoices.set(uid, i);
-  });
+  if (!hasSwitcher)
+    parts.forEach((p, i) => {
+      const uid = p.header?.series;
+      if (uid && !seriesChoices.has(uid)) seriesChoices.set(uid, i);
+    });
   const canvas = useRef<HTMLCanvasElement>(null);
   const download = useRef<HTMLAnchorElement>(null);
   const part = parts[frame];
   const h = part?.header;
   const syntax = part?.type.match(/transfer-syntax\s*=\s*"?([\d.]+)/i)?.[1];
+  const screen = useRef<HTMLDivElement>(null);
+  const wheel = useRef({ delta: 0, time: 0 });
+  const loading = busy && !checking && !!pixels;
+  const scrollable = (h?.frames ?? 0) > 1 || parts.length > 1;
   useEffect(() => {
+    const viewport = screen.current!;
+    function scroll(e: WheelEvent) {
+      const { parts, frame, frameIndex, busy } = get();
+      const frames = parts[frame]?.header?.frames ?? 1;
+      const count = frames > 1 ? frames : parts.length;
+      if (count < 2 || e.ctrlKey || !e.deltaY) return;
+      e.preventDefault();
+      if (busy) return;
+      const acc = wheel.current;
+      if (e.timeStamp - acc.time > 180 || acc.delta * e.deltaY < 0)
+        acc.delta = 0;
+      acc.time = e.timeStamp;
+      acc.delta +=
+        e.deltaY * (e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 240 : 1);
+      const steps = Math.max(-2, Math.min(2, Math.trunc(acc.delta / 48)));
+      if (!steps) return;
+      acc.delta %= 48;
+      const current = frames > 1 ? frameIndex : frame;
+      const next = Math.max(0, Math.min(count - 1, current + steps));
+      if (next !== current) {
+        if (frames > 1) display(frame, next);
+        else display(next);
+      }
+    }
+    viewport.addEventListener("wheel", scroll, { passive: false });
+    return () => viewport.removeEventListener("wheel", scroll);
+  }, []);
+  useLayoutEffect(() => {
     if (pixels) canvas.current?.getContext("2d")?.putImageData(pixels, 0, 0);
   }, [pixels]);
   useEffect(() => {
@@ -1249,10 +1317,15 @@ function Images() {
     return () => URL.revokeObjectURL(href);
   }, [part]);
   return (
-    <section className="card studies">
-      <h2>Study retrieval</h2>
-      <Controls />
-      <div className="screen">
+    <>
+      <div className="screen" ref={screen}>
+        <span
+          className="loading-image"
+          aria-hidden={!loading}
+          aria-live="polite"
+        >
+          Loading…
+        </span>
         <canvas
           id="image"
           ref={canvas}
@@ -1265,10 +1338,24 @@ function Images() {
         </span>
       </div>
       <div id="browse" hidden={!part}>
+        {/* Inert locks native sliders without flashing the disabled track color. */}
+        {parts.length > 1 && (
+          <input
+            aria-label="Browse retrieved images"
+            type="range"
+            min={0}
+            max={parts.length - 1}
+            step={1}
+            value={frame}
+            inert={busy}
+            onChange={(e) => display(Number(e.target.value))}
+          />
+        )}
         {seriesChoices.size > 1 && (
           <label>
-            Loaded series
             <select
+              aria-label="Loaded series"
+              disabled={busy}
               id="loaded-series"
               value={h?.series}
               onChange={(e) => display(seriesChoices.get(e.target.value)!)}
@@ -1289,22 +1376,11 @@ function Images() {
               aria-label="Frame within instance"
               min={0}
               max={h.frames - 1}
+              inert={busy}
               value={frameIndex}
               onChange={(e) => display(frame, +e.target.value)}
             />
           </label>
-        )}
-        {parts.length > 1 && (
-          <input
-            aria-label="Browse retrieved images"
-            type="range"
-            min={0}
-            max={parts.length - 1}
-            step={1}
-            value={frame}
-            disabled={busy}
-            onChange={(e) => display(Number(e.target.value))}
-          />
         )}
         <div className="frames">
           <button
@@ -1315,8 +1391,8 @@ function Images() {
             ←
           </button>
           <label>
-            Retrieved image
             <select
+              aria-label="Retrieved image"
               id="frame"
               disabled={busy}
               value={frame}
@@ -1337,65 +1413,10 @@ function Images() {
             →
           </button>
         </div>
-        {h && (
-          <details className="inspection">
-            <summary>Inspect DICOM tags</summary>
-            <dl className="dicom-facts">
-              {Object.entries({
-                "Study UID (0020,000D)": h.study,
-                "Series UID (0020,000E)": h.series,
-                "Instance UID (0008,0018)": h.sop,
-                "SOP class (0008,0016)": h.sopClass,
-                "Study date (0008,0020)": h.date,
-                "Accession (0008,0050)": h.accession,
-                "Modality (0008,0060)": h.modality,
-                "Instance number (0020,0013)": h.number,
-                "Position (0020,0032)": h.position?.join(", "),
-                "Orientation (0020,0037)": h.orientation?.join(", "),
-                "Photometric interpretation (0028,0004)": h.photo,
-                "Transfer syntax (0002,0010)": h.syntax,
-                "Rows × columns (0028,0010–0011)":
-                  h.rows && h.columns ? h.rows + " × " + h.columns : undefined,
-                "Frames (0028,0008)": h.frames,
-                "Pixel spacing in mm (0028,0030)": h.spacing?.join(" × "),
-                "Samples per pixel (0028,0002)": h.samples,
-                "Planar configuration (0028,0006)":
-                  h.planar === 0
-                    ? "0 · Interleaved"
-                    : h.planar === 1
-                      ? "1 · Separate planes"
-                      : h.planar,
-                "Bits allocated (0028,0100)": h.bits,
-                "Bits stored (0028,0101)": h.stored,
-                "High bit (0028,0102)": h.highBit,
-                "Pixel representation (0028,0103)":
-                  h.representation === 0
-                    ? "0 · Unsigned"
-                    : h.representation === 1
-                      ? "1 · Signed"
-                      : h.representation,
-                "Window center (0028,1050)": h.windowCenter,
-                "Window width (0028,1051)": h.windowWidth,
-                "Rescale slope (0028,1053)": h.slope,
-                "Rescale intercept (0028,1052)": h.intercept,
-              }).map(
-                ([k, v]) =>
-                  v != null && (
-                    <div
-                      key={k}
-                      className={String(v).length > 18 ? "long-value" : ""}
-                    >
-                      <dt>
-                        {k.slice(0, k.lastIndexOf(" ("))}{" "}
-                        <span>{k.slice(k.lastIndexOf("("))}</span>
-                      </dt>
-                      <dd>{v}</dd>
-                    </div>
-                  ),
-              )}
-            </dl>
-            <Exchange id={part.traceId} />
-          </details>
+        {scrollable && (
+          <span className="wheel-hint">
+            Scroll over image to step {h && h.frames > 1 ? "frames" : "slices"}
+          </span>
         )}
         <p id="encodingInfo">
           Transfer syntax · {syntax || part?.syntax || "Not declared"}
@@ -1409,10 +1430,71 @@ function Images() {
           ref={download}
           download={"image-" + (frame + 1) + ".dcm"}
         >
-          Download DICOM file
+          Download DICOM
         </a>
       </div>
-    </section>
+    </>
+  );
+}
+function DicomTags() {
+  const part = useViewer((s) => s.parts[s.frame]);
+  const h = part?.header;
+  if (!h) return null;
+  return (
+    <>
+      <dl className="dicom-facts">
+        {Object.entries({
+          "Study UID (0020,000D)": h.study,
+          "Series UID (0020,000E)": h.series,
+          "Instance UID (0008,0018)": h.sop,
+          "SOP class (0008,0016)": h.sopClass,
+          "Study date (0008,0020)": h.date,
+          "Accession (0008,0050)": h.accession,
+          "Modality (0008,0060)": h.modality,
+          "Instance number (0020,0013)": h.number,
+          "Position (0020,0032)": h.position?.join(", "),
+          "Orientation (0020,0037)": h.orientation?.join(", "),
+          "Photometric interpretation (0028,0004)": h.photo,
+          "Transfer syntax (0002,0010)": h.syntax,
+          "Rows × columns (0028,0010–0011)":
+            h.rows && h.columns ? h.rows + " × " + h.columns : undefined,
+          "Frames (0028,0008)": h.frames,
+          "Pixel spacing in mm (0028,0030)": h.spacing?.join(" × "),
+          "Samples per pixel (0028,0002)": h.samples,
+          "Planar configuration (0028,0006)":
+            h.planar === 0
+              ? "0 · Interleaved"
+              : h.planar === 1
+                ? "1 · Separate planes"
+                : h.planar,
+          "Bits allocated (0028,0100)": h.bits,
+          "Bits stored (0028,0101)": h.stored,
+          "High bit (0028,0102)": h.highBit,
+          "Pixel representation (0028,0103)":
+            h.representation === 0
+              ? "0 · Unsigned"
+              : h.representation === 1
+                ? "1 · Signed"
+                : h.representation,
+          "Window center (0028,1050)": h.windowCenter,
+          "Window width (0028,1051)": h.windowWidth,
+          "Rescale slope (0028,1053)": h.slope,
+          "Rescale intercept (0028,1052)": h.intercept,
+        }).map(
+          ([k, v]) =>
+            v != null && (
+              <div key={k}>
+                <dt>
+                  {k.slice(0, k.lastIndexOf(" ("))}{" "}
+                  <span>{k.slice(k.lastIndexOf("("))}</span>
+                </dt>
+                <dd>{v}</dd>
+              </div>
+            ),
+        )}
+      </dl>
+      <Exchange id={part.traceId} />
+    </>
   );
 }
 function SandboxChecks() {
@@ -1488,6 +1570,30 @@ function SandboxReport({ open }: { open: boolean }) {
     />
   );
 }
+function MobileSession() {
+  const { status, error, displayedWorkflow } = useViewer();
+  const [open, toggle] = useState(false);
+  return (
+    <div className="mobile-session">
+      <div>
+        <b>
+          <ConnectionName />
+        </b>
+        <span>
+          {error ? "Needs attention" : (displayedWorkflow?.status ?? status)}
+        </span>
+      </div>
+      <button
+        aria-expanded={open}
+        aria-controls="connection steps session-actions"
+        onClick={() => toggle(!open)}
+      >
+        Session {open ? "▴" : "▾"}
+      </button>
+    </div>
+  );
+}
+
 function Viewer() {
   const [loading, wait] = useState(
     sharedPath || review ? "Loading connection…" : "",
@@ -1535,7 +1641,6 @@ function Viewer() {
       );
   }, []);
 
-  const count = useViewer((s) => s.calls.length);
   const base = useViewer((s) => s.iss);
   const isConnected = useViewer((s) => s.connected);
   const idle = useViewer(
@@ -1553,12 +1658,20 @@ function Viewer() {
   return (
     <>
       <Header />
-      <main className="wrap viewer">
-        <h1>Reference client</h1>
-        <p>
-          Exercise the SMART Imaging APIs from discovery to DICOM retrieval. Use
-          synthetic data only.
-        </p>
+      <main
+        aria-label="Reference client"
+        className={isConnected ? "wrap viewer connected" : "wrap viewer"}
+      >
+        {!isConnected && (
+          <>
+            <h1>Reference client</h1>
+            <p>
+              Exercise the SMART Imaging APIs from discovery to DICOM retrieval.
+              Use synthetic data only.
+            </p>
+          </>
+        )}
+        {isConnected && <MobileSession />}
         <div className={idle ? "viewer-start" : ""}>
           <Connection />
           {idle && (
@@ -1567,16 +1680,13 @@ function Viewer() {
             </div>
           )}
         </div>
-        {!idle && count > 0 && (
-          <a className="inspector-link" href="#requests">
-            Inspect API requests ({count}) ↓
-          </a>
+        {!idle && (
+          <>
+            <Progress />
+            {!isConnected && <SandboxChecks key={base} />}
+            <Workspace />
+          </>
         )}
-        {!idle && !isConnected && <SandboxChecks key={base} />}
-        <div className="board" hidden={idle}>
-          <Progress />
-          <Images />
-        </div>
         {isConnected && <SandboxChecks key={base} />}
         {!idle && <Calls />}
       </main>

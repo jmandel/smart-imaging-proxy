@@ -60,6 +60,7 @@ type Endpoint = {
 };
 type Instance = { number?: number; uid: string; sopClass?: { code?: string } };
 type Series = Link & {
+  numberOfInstances?: number;
   modality?: Coding;
   bodySite?: Coding;
   laterality?: Coding;
@@ -142,6 +143,10 @@ type Credentials = {
   time?: number;
 };
 type Action = () => Promise<void>;
+type Workflow = {
+  steps: { detail: string; active: boolean }[];
+  status: string;
+};
 export const redirect = location.origin + "/viewer";
 const query = new URLSearchParams(location.search);
 export const demo = location.origin + "/s/demo/fhir";
@@ -225,7 +230,7 @@ const initial = {
   reportMismatches: 0,
   partial: "",
   frameIndex: 0,
-  previewOnly: false,
+  loadedSeries: [] as string[],
   reportStatus: "",
   debugLink: "",
   iss,
@@ -251,7 +256,8 @@ const initial = {
   busy: false,
   authorizing: "",
   connected: false,
-  steps: [] as { detail: string; active: boolean }[],
+  steps: [] as Workflow["steps"],
+  displayedWorkflow: undefined as Workflow | undefined,
   status: "Choose Connect to try a sample study.",
   error: "",
   retry: null as Action | null,
@@ -1230,48 +1236,39 @@ export async function search() {
   set({ studies, study: String(Math.max(0, first)) });
   await previewStudy();
 }
-// Keep the small built-in examples one-click. For unknown servers and larger
-// studies fetch just one identified instance, never an unbounded study.
-export async function previewStudy() {
-  const { studies, study } = get(),
-    selected = studies[+study];
+type RetrievalTarget = Pick<typeof initial, "study" | "series" | "instance">;
+
+export async function previewStudy(study = get().study) {
+  const selected = get().studies[+study];
   if (!selected) return;
   const groups = selected.resource.series ?? [];
-  const count = groups.reduce((n, g) => n + (g.instance?.length ?? 0), 0);
-  if (
-    selected.retrievable &&
-    (!preset(get().iss) ||
-      Math.max(count, selected.resource.numberOfInstances || 0) > 48 ||
-      !count)
-  ) {
-    const i = groups.findIndex(
-      (g) =>
-        g.uid &&
-        g.instance?.length &&
-        (selected.endpoint(g) || selected.endpoint(selected.resource)),
-    );
-    if (i < 0) {
-      clearImages();
-      set({
-        message:
-          "No instance list for preview. Choose Retrieve whole study to download the available files.",
-        status: "Study metadata loaded.",
-      });
-      return;
-    }
-    const items = groups[i].instance!;
-    const index = items.length > 2 ? Math.floor((items.length - 1) / 2) : 0;
-    set({ series: String(i), instance: String(index) });
-    await retrieve();
-    set({ previewOnly: count > 1 || !selected.resource.numberOfInstances });
+  const i = groups.findIndex(
+    (g) =>
+      g.uid && (selected.endpoint(g) || selected.endpoint(selected.resource)),
+  );
+  await retrieve({
+    study,
+    series: groups.length > 1 && i >= 0 ? String(i) : "",
+    instance: "",
+  });
+}
+
+export async function loadSeries(index: number) {
+  const { studies, study, parts, loadedSeries } = get();
+  const uid = studies[+study].resource.series?.[index]?.uid;
+  if (!uid) return;
+  if (loadedSeries.includes(uid)) {
+    const start = parts.findIndex((p) => p.header?.series === uid);
+    const end = parts.findLastIndex((p) => p.header?.series === uid);
+    display(Math.floor((start + end) / 2));
     return;
   }
-  await retrieve();
+  await retrieve({ study, series: String(index), instance: "" });
 }
+
 export function select(series: string, instance: string) {
-  clearImages();
   set({ series, instance, error: "", retry: null });
-  progress(3, "Select Retrieve to load these images.", true);
+  if (!get().pixels) progress(3, "Select Retrieve to load these images.", true);
 }
 function studyPath(
   base: string | undefined,
@@ -1402,8 +1399,9 @@ async function rememberRetrieval(
   bytes: Uint8Array<ArrayBuffer>,
   objects: Part[],
   index: number,
+  { study, series, instance }: RetrievalTarget,
 ) {
-  const { studies, study, series, instance } = get();
+  const { studies } = get();
   const { resource, endpoint, uid } = studies[+study];
   if (!uid) return;
   const groups = resource.series ?? [];
@@ -1467,21 +1465,21 @@ async function rememberRetrieval(
   }
 }
 
-function paths() {
-  const { uid, resource, endpoint } = get().studies[Number(get().study)];
+function paths(target: RetrievalTarget) {
+  const { uid, resource, endpoint } = get().studies[+target.study];
   if (!uid) fail("Study identifier missing. Check urn:dicom:uid.");
   const root = endpoint(resource);
   const series =
-    get().series === "" ? undefined : resource.series?.[Number(get().series)];
+    target.series === "" ? undefined : resource.series?.[Number(target.series)];
   if (series)
     return [
       studyPath(
         endpoint(series) || root,
         uid,
         series,
-        get().instance === ""
+        target.instance === ""
           ? undefined
-          : series.instance?.[Number(get().instance)],
+          : series.instance?.[Number(target.instance)],
       ),
     ];
   if (root) return [studyPath(root, uid)];
@@ -1491,10 +1489,37 @@ function paths() {
     .filter((s) => endpoint(s))
     .map((s) => studyPath(endpoint(s), uid, s));
 }
-export async function retrieve() {
-  clearImages();
-  const selected = get().studies[Number(get().study)];
+export async function retrieve(
+  { study, series, instance }: RetrievalTarget = get(),
+) {
+  const target = { study, series, instance };
+  // Keep the completed workflow with its image while progress tracks the
+  // new request, including the exact step to report if it fails.
+  const { steps, status, pixels } = get();
+  if (
+    pixels &&
+    steps.length === labels.length &&
+    steps.every((step) => !step.active)
+  )
+    set({ displayedWorkflow: { steps, status } });
+  try {
+    await fetchImages(target);
+  } catch (error) {
+    if (study !== get().study) {
+      clearImages();
+      set(target);
+    }
+    throw error;
+  } finally {
+    set({ displayedWorkflow: undefined });
+  }
+}
+
+async function fetchImages(target: RetrievalTarget) {
+  const selected = get().studies[+target.study];
   if (selected && !selected.retrievable) {
+    clearImages();
+    set(target);
     const message = selected.wrongPatient
       ? "Patient reference missing or different. Image retrieval blocked."
       : !selected.uid
@@ -1506,7 +1531,7 @@ export async function retrieve() {
     return;
   }
   progress(3, "Resolving image addresses…", true);
-  const urls = paths();
+  const urls = paths(target);
   progress(
     3,
     urls.length +
@@ -1522,7 +1547,7 @@ export async function retrieve() {
     (syntax ? "; transfer-syntax=" + syntax : "");
   const found: Part[] = [];
   let remaining = 128 * 1024 * 1024;
-  const { series, instance } = get();
+  const { series, instance } = target;
   const groups = selected.resource.series ?? [];
   const group = series === "" ? undefined : groups[+series];
   const item = instance === "" ? undefined : group?.instance?.[+instance];
@@ -1550,7 +1575,7 @@ export async function retrieve() {
       bytes,
       response.headers.get("content-type") || "",
     );
-    await rememberRetrieval(accept, u, response, bytes, objects, index);
+    await rememberRetrieval(accept, u, response, bytes, objects, index, target);
     const inventory = evidence.get(u)?.metrics;
     if (
       inventory &&
@@ -1606,7 +1631,31 @@ export async function retrieve() {
     warnings.add(
       "Received " + parts.length + " of " + expected + " expected instances.",
     );
-  set({ parts, partial: [...warnings].join(" ") });
+  // Only reuse complete stacks, never a custom single-instance response.
+  const received = new Map<string, Set<string>>();
+  for (const { header } of parts) {
+    const uid = header!.series!;
+    if (!received.has(uid)) received.set(uid, new Set());
+    received.get(uid)!.add(header!.sop!);
+  }
+  const loadedSeries = groups
+    .filter((g) => {
+      const ids = received.get(g.uid);
+      return (
+        ids &&
+        !item &&
+        !partial &&
+        ids.size >= (g.numberOfInstances ?? 0) &&
+        (g.instance ?? []).every((i) => ids.has(i.uid))
+      );
+    })
+    .map((g) => g.uid);
+  const stack = {
+    ...target,
+    parts,
+    loadedSeries,
+    partial: [...warnings].join(" "),
+  };
   progress(
     4,
     parts.length +
@@ -1619,23 +1668,29 @@ export async function retrieve() {
   const count = parts.filter((p) => p.header?.series === firstSeries).length;
   const middle = Math.floor((count - 1) / 2);
   const preview = decode(parts[middle]);
-  if (preview) display(middle, 0, preview);
+  if (preview) showImage(middle, 0, preview, stack);
   else {
     for (const [i, p] of parts.entries()) {
       if (i === middle) continue;
       const alt = decode(p);
       if (alt) {
-        display(i, 0, alt);
+        showImage(i, 0, alt, stack);
         return;
       }
     }
-    display(0);
+    showImage(0, 0, undefined, stack);
   }
 }
-export function display(
+export function display(frame: number, frameIndex = 0) {
+  showImage(frame, frameIndex, decode(get().parts[frame], frameIndex));
+}
+
+function showImage(
   frame: number,
-  frameIndex = 0,
-  data = decode(get().parts[frame], frameIndex),
+  frameIndex: number,
+  data: ImageData | undefined,
+  stack?: RetrievalTarget &
+    Pick<typeof initial, "parts" | "loadedSeries" | "partial">,
 ) {
   progress(
     5,
@@ -1643,6 +1698,7 @@ export function display(
     !data,
   );
   set({
+    ...stack,
     frame,
     pixels: data,
     frameIndex,
@@ -1658,7 +1714,7 @@ function clearImages() {
     pixels: undefined,
     frame: 0,
     frameIndex: 0,
-    previewOnly: false,
+    loadedSeries: [],
     partial: "",
     message: "No study loaded",
   });
