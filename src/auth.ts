@@ -517,30 +517,29 @@ function details(c: Config, patient: string, scope: string) {
     patient,
     scope,
   });
+  const tokens = scope.split(" ");
+  const imagingStudyScope = tokens.includes(patientScope)
+    ? patientScope
+    : tokens.includes("patient/ImagingStudy.s")
+      ? "patient/ImagingStudy.s"
+      : undefined;
+  const patientScopes = tokens.filter(
+    (s) => s === "patient/Patient.r" || s === "patient/Patient.rs",
+  );
   const locations = [entry(clinical(c), patient)];
-  if (
-    scope
-      .split(" ")
-      .some((s) => s === patientScope || s === "patient/ImagingStudy.s")
-  ) {
-    for (const { url, patient_reference_base } of endpoints(c).slice(1)) {
-      const mapped =
-        patient_reference_base === clinical(c)
-          ? clinical(c) + "/Patient/" + patient
-          : patient === c.empty
-            ? "ris-empty"
-            : c.independentPatient;
-      if (mapped)
-        locations.push(
-          entry(
-            url,
-            mapped,
-            scope.includes(patientScope)
-              ? patientScope
-              : "patient/ImagingStudy.s",
-          ),
-        );
-    }
+  for (const { url, patient_reference_base } of endpoints(c).slice(1)) {
+    const independent = patient_reference_base !== clinical(c);
+    const endpointScopes = [
+      ...(imagingStudyScope ? [imagingStudyScope] : []),
+      ...(independent ? patientScopes : []),
+    ];
+    if (!endpointScopes.length) continue;
+    const mapped = independent
+      ? patient === c.empty
+        ? "ris-empty"
+        : c.independentPatient
+      : clinical(c) + "/Patient/" + patient;
+    if (mapped) locations.push(entry(url, mapped, endpointScopes.join(" ")));
   }
   return locations;
 }
@@ -742,13 +741,24 @@ async function backend(
     const service = await verifyAssertion(p, db, c.base + "/token", c);
     return service ? issue(db, service, inspectionScope, c) : badClient();
   }
-  if (![systemScope, "system/*.rs"].includes(p.get("scope") || ""))
+  const allowedBackend = new Set([
+    systemScope,
+    "system/Patient.r",
+    "system/Patient.rs",
+    "system/*.rs",
+  ]);
+  const requested = (p.get("scope") || "").trim().split(/\s+/).filter(Boolean);
+  if (
+    !requested.length ||
+    !requested.every((token) => allowedBackend.has(token))
+  )
     return fail("invalid_scope", "Request " + systemScope);
+  const granted = [...new Set(requested)].join(" ");
   const started = performance.now();
   const client = await verifyAssertion(p, db, c.base + "/token");
   if (!client || db.clients.get(client)?.grant !== "client_credentials")
     return badClient();
-  const response = await issue(db, client, systemScope, c);
+  const response = await issue(db, client, granted, c);
   const issued = await response.clone().json();
   record(c.base, client, {
     method: "POST",

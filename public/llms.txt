@@ -23,17 +23,16 @@ The first response lists public examples. The second describes sample data and a
 
 ## Read the client API or run an example
 
-Read [imaging-check.mjs]($ORIGIN/examples/imaging-check.mjs) as API documentation without running it. The source is organized into eight numbered steps so you can follow each request and see which response fields feed the next one. Start at run() and follow your grant type through discovery, registration, authorization, token exchange, patient selection, search, retrieval and cleanup.
-
-To try the same requests, download the file and use Node 22+ or Bun. No packages or checkout required.
+Read [imaging-check.mjs]($ORIGIN/examples/imaging-check.mjs) as API documentation, or run it directly with Node 22+ or Bun (no packages or checkout required):
 
     curl -fsS $ORIGIN/examples/imaging-check.mjs -o imaging-check.mjs
     node imaging-check.mjs --base $ORIGIN/s/demo --mode patient
 
-With Bun, replace node with bun. Expect ok=true and studies=4. The script creates a temporary registration, tries a study, a series and one instance, prints counts and attempts to remove its registration on exit. [More modes and expected results]($ORIGIN/guides/checks.txt).
+Expect ok=true and studies=4. [More modes and expected results]($ORIGIN/guides/checks.txt).
 
 ## Examples and reference
 
+- [Downloadable DICOM + FHIR dataset]($ORIGIN/dataset) ([zip]($ORIGIN/dataset/connectathon-2027-01-dataset.zip)) for external PACS/FHIR servers.
 - [Public CT file]($ORIGIN/examples/instance.dcm), [matching DICOM metadata]($ORIGIN/examples/metadata.json) and [FHIR search response]($ORIGIN/examples/search.json). These fixtures work without a login.
 - [Sample accounts, server layouts and test cases]($ORIGIN/guides/checks.txt)
 - [SMART Imaging Access specification and sandbox conventions]($ORIGIN/guides/reference.txt)

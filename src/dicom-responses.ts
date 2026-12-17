@@ -8,25 +8,34 @@ function pixels(d: DataSet) {
   return d.byteArray.subarray(p.dataOffset, p.dataOffset + p.length);
 }
 
-function dataset(file: Uint8Array, studyUrl: string) {
-  const d = parseDicom(file);
+function serializeDataSet(d: DataSet, studyUrl?: string) {
   const entries: Record<string, unknown> = {};
   for (const key of Object.keys(d.elements).sort()) {
     if (key.startsWith("x0002") || key.endsWith("0000")) continue;
-    const { vr, length } = d.elements[key];
+    const element = d.elements[key];
+    const { vr, length } = element;
     const tag = key.slice(1).toUpperCase();
     if (!length) entries[tag] = { vr };
-    else if (key === "x7fe00010") {
+    else if (vr === "SQ") {
       entries[tag] = {
         vr,
-        BulkDataURI:
-          studyUrl +
-          "/series/" +
-          d.string("x0020000e") +
-          "/instances/" +
-          d.string("x00080018") +
-          (Number(d.string("x00280008")) > 1 ? "/bulkdata" : "/frames/1"),
+        Value: (element.items ?? []).map((item) =>
+          item.dataSet ? serializeDataSet(item.dataSet, studyUrl) : {},
+        ),
       };
+    } else if (key === "x7fe00010") {
+      entries[tag] = studyUrl
+        ? {
+            vr,
+            BulkDataURI:
+              studyUrl +
+              "/series/" +
+              d.string("x0020000e") +
+              "/instances/" +
+              d.string("x00080018") +
+              (Number(d.string("x00280008")) > 1 ? "/bulkdata" : "/frames/1"),
+          }
+        : { vr };
     } else if (vr === "AT") {
       entries[tag] = {
         vr,
@@ -42,7 +51,8 @@ function dataset(file: Uint8Array, studyUrl: string) {
       };
     } else {
       const text = d.string(key)!;
-      const values = vr === "ST" || vr === "LT" ? [text] : text.split("\\");
+      const values =
+        vr === "ST" || vr === "LT" || vr === "UT" ? [text] : text.split("\\");
       entries[tag] = {
         vr,
         Value: values.map((v) =>
@@ -56,6 +66,14 @@ function dataset(file: Uint8Array, studyUrl: string) {
     }
   }
   return entries;
+}
+
+export function dicomJson(file: Uint8Array, studyUrl?: string) {
+  return serializeDataSet(parseDicom(file), studyUrl);
+}
+
+function dataset(file: Uint8Array, studyUrl: string) {
+  return dicomJson(file, studyUrl);
 }
 
 function png(d: DataSet) {

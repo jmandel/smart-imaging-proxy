@@ -1,5 +1,10 @@
 import type { Config, Grant } from "./types";
 import { releasedStudies, studyIdentifiers } from "./imaging";
+import {
+  matchesIdentifierQuery,
+  patientResource,
+  patientRoleFor,
+} from "./patients";
 export function clinical(
   req: Request,
   c: Config,
@@ -48,23 +53,7 @@ export function clinical(
     return fail(403);
   const patient = g.patient;
   const subject = { reference: "Patient/" + patient };
-  let resource: any = {
-    resourceType: type,
-    id: patient,
-    active: true,
-    name: [
-      {
-        family: "Example",
-        given: [
-          patient === c.patient
-            ? "Sam"
-            : patient === c.artPatient
-              ? "Art"
-              : "Robin",
-        ],
-      },
-    ],
-  };
+  let resource: any = patientResource(patient, patientRoleFor(patient, c));
   if (type === "RelatedPerson") {
     if (patient !== c.patient) return fail(403);
     resource = {
@@ -181,16 +170,13 @@ export function clinical(
   const filter = q.get(type === "Patient" ? "_id" : "patient");
   if (filter && filter !== patient && filter !== "Patient/" + patient)
     return fail(403);
-  if (type === "DiagnosticReport")
-    for (const query of q.getAll("identifier")) {
+  if (type === "Patient" || type === "DiagnosticReport") {
+    const idQueries = q.getAll("identifier");
+    if (idQueries.length)
       resources = resources.filter((r) =>
-        r.identifier?.some((i: { system: string; value: string }) =>
-          query
-            .split(",")
-            .some((t) => t === i.value || t === i.system + "|" + i.value),
-        ),
+        matchesIdentifierQuery(r.identifier, idQueries),
       );
-    }
+  }
   const paged = c.varied && type === "DiagnosticReport";
   const start = paged ? Number(q.get("_offset") || 0) : 0;
   if (!Number.isSafeInteger(start) || start < 0) return fail(400);

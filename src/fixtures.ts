@@ -1,6 +1,14 @@
 // Adapted from SMART Imaging proxy demo scripts/generate-synthetic.ts (93e68b8).
 // Apache-2.0, see data/LICENSE. Pixel planes generated offline by scripts/render_samples.py.
 import { createHash } from "node:crypto";
+import { parseDicom } from "dicom-parser";
+import {
+  ACCESSION_LOCAL_NAMESPACE,
+  ACCESSION_SYSTEM,
+  MRN_LOCAL_NAMESPACE,
+  MRN_SYSTEM,
+  TIMEZONE_OFFSET,
+} from "./patients";
 export const EVRLE = "1.2.840.10008.1.2.1";
 const IMPLEMENTATION_UID = "2.25.206411918043771236429310561102839571521";
 import { size, phantom, position } from "./phantoms";
@@ -44,7 +52,21 @@ type Element = [
   vr: string,
   value: string | Uint8Array,
 ];
-const LONG_VRS = new Set(["OB", "OW"]);
+export const LONG_VRS = new Set([
+  "OB",
+  "OD",
+  "OF",
+  "OL",
+  "OV",
+  "OW",
+  "SQ",
+  "SV",
+  "UC",
+  "UN",
+  "UR",
+  "UT",
+  "UV",
+]);
 const ascii = new TextEncoder();
 /** PS3.5: a value has an even length, padded with a null for UI and a space for other text. */
 export function encode([group, element, vr, value]: Element): Uint8Array {
@@ -76,14 +98,81 @@ const join8 = (parts: Uint8Array[]) => {
 };
 const us = (v: number) => new Uint8Array(new Uint16Array([v]).buffer);
 
+/** Encode a single explicit-length DICOM Sequence Item (FFFE,E000). */
+function sequenceItem(elements: Element[]): Uint8Array {
+  const sorted = [...elements].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const body = join8(sorted.map(encode));
+  const header = new Uint8Array(8);
+  const dv = new DataView(header.buffer);
+  dv.setUint16(0, 0xfffe, true);
+  dv.setUint16(2, 0xe000, true);
+  dv.setUint32(4, body.length, true);
+  return join8([header, body]);
+}
+
+/** PS3.3 Section 10.17 HL7v2 Hierarchic Designator Macro item. */
+function hierarchicDesignator(localNamespace: string, uri: string): Uint8Array {
+  return sequenceItem([
+    [0x0040, 0x0031, "UT", localNamespace],
+    [0x0040, 0x0032, "UT", uri],
+    [0x0040, 0x0033, "CS", "URI"],
+  ]);
+}
+
+const ISSUER_OF_ACCESSION = hierarchicDesignator(
+  ACCESSION_LOCAL_NAMESPACE,
+  ACCESSION_SYSTEM,
+);
+const ISSUER_OF_PATIENT_QUALIFIERS = hierarchicDesignator(
+  MRN_LOCAL_NAMESPACE,
+  MRN_SYSTEM,
+);
+
+/** Splice canonical patient/accession issuer elements into an existing Explicit VR LE Part 10 file. */
+export function withIssuerTags(file: Uint8Array): Uint8Array<ArrayBuffer> {
+  const ds = parseDicom(file);
+  const additions: [number, Uint8Array][] = [];
+  if (!ds.elements.x00080051)
+    additions.push([
+      0x00080051,
+      encode([0x0008, 0x0051, "SQ", ISSUER_OF_ACCESSION]),
+    ]);
+  if (!ds.elements.x00100021)
+    additions.push([0x00100021, encode([0x0010, 0x0021, "LO", MRN_SYSTEM])]);
+  if (!ds.elements.x00100024)
+    additions.push([
+      0x00100024,
+      encode([0x0010, 0x0024, "SQ", ISSUER_OF_PATIENT_QUALIFIERS]),
+    ]);
+  if (!additions.length) return file.slice();
+  const sorted = Object.entries(ds.elements)
+    .map(([key, e]) => ({
+      tag: parseInt(key.slice(1), 16),
+      start: e.dataOffset - (LONG_VRS.has(e.vr || "") ? 12 : 8),
+    }))
+    .sort((a, b) => a.tag - b.tag);
+  const parts: Uint8Array[] = [];
+  let cursor = 0;
+  for (const [tag, encoded] of additions.sort((a, b) => a[0] - b[0])) {
+    const next = sorted.find((e) => e.tag > tag);
+    const at = next ? next.start : file.length;
+    parts.push(file.subarray(cursor, at), encoded);
+    cursor = at;
+  }
+  parts.push(file.subarray(cursor));
+  return join8(parts);
+}
+
 /** The attributes each image type requires, beyond what they all share. */
 function byModality(s: SyntheticSeries, n: number, frame: string): Element[] {
   const coronal = s.modality === "CT" && s.number === 2;
   const t2 = s.modality === "MR" && s.number === 2;
   const offset = position(s.modality, s.number, n);
   const edge = s.modality === "CT" ? "-189.5" : "-119.625";
+  const spacing = s.modality === "CT" ? (coronal ? "10" : "9") : "7";
   const spatial: Element[] = [
-    [0x0018, 0x0050, "DS", s.modality === "CT" ? "1" : "7"],
+    [0x0018, 0x0050, "DS", spacing],
+    [0x0018, 0x0088, "DS", spacing],
     [0x0018, 0x5100, "CS", "HFS"],
     [0x0020, 0x0012, "IS", String(s.number)],
     [
@@ -100,7 +189,12 @@ function byModality(s: SyntheticSeries, n: number, frame: string): Element[] {
   ];
   if (s.modality === "CT")
     return [
-      [0x0008, 0x0008, "CS", "DERIVED\\PRIMARY\\AXIAL"],
+      [
+        0x0008,
+        0x0008,
+        "CS",
+        coronal ? "DERIVED\\SECONDARY\\REFORMATTED" : "DERIVED\\PRIMARY\\AXIAL",
+      ],
       [0x0018, 0x0060, "DS", "120"],
       ...spatial,
       [0x0028, 0x1050, "DS", "-420"],
@@ -119,7 +213,6 @@ function byModality(s: SyntheticSeries, n: number, frame: string): Element[] {
       ...spatial,
       [0x0018, 0x0080, "DS", t2 ? "4000" : "500"],
       [0x0018, 0x0081, "DS", t2 ? "100" : "15"],
-      [0x0018, 0x0088, "DS", "7"],
       [0x0018, 0x0091, "IS", "1"],
 
       [0x0028, 0x1050, "DS", "950"],
@@ -162,13 +255,17 @@ export function syntheticInstance(
     [0x0008, 0x0030, "TM", time],
     [0x0008, 0x0033, "TM", time],
     [0x0008, 0x0050, "SH", study.accession],
+    [0x0008, 0x0051, "SQ", ISSUER_OF_ACCESSION],
     [0x0008, 0x0060, "CS", s.modality],
     [0x0008, 0x0070, "LO", "SYNTHETIC: SMART Imaging reference"],
     [0x0008, 0x0090, "PN", ""],
+    [0x0008, 0x0201, "SH", TIMEZONE_OFFSET],
     [0x0008, 0x1030, "LO", study.description],
     [0x0008, 0x103e, "LO", s.description],
     [0x0010, 0x0010, "PN", study.patient.dicomName],
     [0x0010, 0x0020, "LO", study.patient.mrn],
+    [0x0010, 0x0021, "LO", MRN_SYSTEM],
+    [0x0010, 0x0024, "SQ", ISSUER_OF_PATIENT_QUALIFIERS],
     [0x0010, 0x0030, "DA", study.patient.birthDate.replaceAll("-", "")],
     [0x0010, 0x0040, "CS", study.patient.sex],
     [0x0018, 0x0015, "CS", s.bodyPart],
@@ -183,8 +280,8 @@ export function syntheticInstance(
     [0x0028, 0x0010, "US", us(size(s.modality))],
     [0x0028, 0x0011, "US", us(size(s.modality))],
     [0x0028, 0x0100, "US", us(16)],
-    [0x0028, 0x0101, "US", us(16)],
-    [0x0028, 0x0102, "US", us(15)],
+    [0x0028, 0x0101, "US", us(12)],
+    [0x0028, 0x0102, "US", us(11)],
     [0x0028, 0x0103, "US", us(0)],
     ...byModality(s, plane, syntheticUid(study.id, "frame")),
     [

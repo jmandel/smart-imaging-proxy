@@ -1,5 +1,5 @@
 import { parseDicom } from "dicom-parser";
-import { encode, syntheticUid } from "./fixtures";
+import { encode, LONG_VRS, syntheticUid } from "./fixtures";
 
 export const lossless = "1.2.840.10008.1.2.4.90",
   general = "1.2.840.10008.1.2.4.91";
@@ -59,7 +59,7 @@ export function jpeg2000(file: Uint8Array, ts: string, library: Codec) {
   }
   const attrs = new Map<string, Uint8Array>();
   for (const [key, e] of Object.entries(d.elements)) {
-    const start = e.dataOffset - (["OB", "OW"].includes(e.vr!) ? 12 : 8);
+    const start = e.dataOffset - (LONG_VRS.has(e.vr || "") ? 12 : 8);
     attrs.set(key, file.subarray(start, e.dataOffset + e.length));
   }
   function set(key: string, vr: string, value: string | Uint8Array) {

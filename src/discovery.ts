@@ -93,6 +93,7 @@ export function localDocument(c: Bases, endpoint = clinical(c)) {
       "openid",
       "fhirUser",
       systemScope,
+      "system/Patient.rs",
       inspectionScope,
     ],
     capabilities: own.capabilities,

@@ -12,10 +12,33 @@ import studies from "../data/studies.json";
 import {
   syntheticInstance,
   syntheticUid,
+  withIssuerTags,
   type SyntheticStudy,
   EVRLE,
 } from "./fixtures";
+import {
+  ACCESSION_SYSTEM,
+  matchesIdentifierQuery,
+  patientResource,
+  patientRoleFor,
+} from "./patients";
 import type { Config, Grant } from "./types";
+
+const BODY_SITE: Record<
+  string,
+  { system: string; code: string; display: string }
+> = {
+  CHEST: {
+    system: "http://snomed.info/sct",
+    code: "51185008",
+    display: "Thoracic structure",
+  },
+  HEAD: {
+    system: "http://snomed.info/sct",
+    code: "69536005",
+    display: "Head structure",
+  },
+};
 
 // Build the DICOM files and FHIR inventory from the same immutable source.
 const chest = studies.find(
@@ -33,6 +56,9 @@ function fixture(study: SyntheticStudy | (typeof art)[number]) {
       system: "http://dicom.nema.org/resources/ontology/DCM",
       code: s.modality,
     },
+    ...("bodyPart" in s && BODY_SITE[s.bodyPart]
+      ? { bodySite: BODY_SITE[s.bodyPart] }
+      : {}),
     numberOfInstances: s.instances,
     instance: Array.from({ length: s.instances }, (_, i) => {
       const number = i + 1;
@@ -83,7 +109,7 @@ function fixture(study: SyntheticStudy | (typeof art)[number]) {
           for (const i of group.instance) {
             const len = packed.readUInt32LE(at);
             at += 4;
-            bytes.set(i.uid, packed.subarray(at, at + len));
+            bytes.set(i.uid, withIssuerTags(packed.subarray(at, at + len)));
             at += len;
           }
       }
@@ -95,11 +121,20 @@ function fixture(study: SyntheticStudy | (typeof art)[number]) {
     lastUpdated: new Date(Date.parse(started) + 3600000).toISOString(),
   };
 }
+const withheldStudy = fixture(chest);
 const [ct, mr, radiograph, followUp] = studies
   .slice(1)
   .map((s) => fixture(s as SyntheticStudy));
 const artworks = art.map(fixture);
 const variedStudy = fixture(variedSample);
+export type FixtureStudy = ReturnType<typeof fixture>;
+export function exportCatalog() {
+  return {
+    samReleased: [ct, mr, radiograph, followUp],
+    samWithheld: [withheldStudy],
+    artReleased: [...artworks, variedStudy],
+  };
+}
 function catalog(
   alternate = false,
   topology?: Config["topology"],
@@ -270,11 +305,12 @@ export function studyIdentifiers(
   base: string,
   uid: string,
   accession?: string,
+  accessionSystem = ACCESSION_SYSTEM,
 ) {
   return [
     { system: "urn:dicom:uid", value: "urn:oid:" + uid },
     {
-      system: base + "/accession",
+      system: accessionSystem || base + "/accession",
       value: accession,
       type: {
         coding: [
@@ -401,7 +437,12 @@ async function search(url: URL, c: Config, g: Grant) {
       !bounds.every((matches) => matches(Date.parse(meta.lastUpdated)))
     )
       continue;
-    const identifier = studyIdentifiers(base, selected.uid, selected.accession);
+    const identifier = studyIdentifiers(
+      base,
+      selected.uid,
+      selected.accession,
+      c.archive ? base + "/accession" : ACCESSION_SYSTEM,
+    );
     const found =
       (patient === c.patient || patient === c.artPatient) &&
       params
@@ -752,6 +793,81 @@ async function retrieve(path: string, req: Request, c: Config, g: Grant) {
   );
 }
 
+function patientDeniedReason(
+  g: Grant,
+  c: Config,
+  action: "s" | "r",
+  targetId?: string,
+) {
+  let permittedAction = false;
+  let systemAllowed = false;
+  let patientAllowed = false;
+  for (const scope of g.scope.split(/\s+/)) {
+    const match = /^(patient|system)\/(?:Patient|\*)\.(read|c?r?u?d?s?)$/.exec(
+      scope,
+    );
+    if (!match || !(match[2] === "read" || match[2].includes(action))) continue;
+    permittedAction = true;
+    if (match[1] === "system") systemAllowed = true;
+    else patientAllowed = true;
+  }
+  if (!permittedAction)
+    return action === "s"
+      ? "Missing Patient search scope."
+      : "Missing Patient read scope.";
+  if (systemAllowed && g.patient === undefined) return undefined;
+  if (patientAllowed && g.patient) {
+    if (targetId && targetId !== g.patient)
+      return "Patient outside grant context.";
+    return undefined;
+  }
+  return "Patient outside grant context.";
+}
+
+function localPatient(url: URL, id: string | undefined, c: Config, g: Grant) {
+  const knownIds = [c.patient, c.artPatient, c.empty].filter(
+    (v): v is string => !!v,
+  );
+  if (id) {
+    const denial = patientDeniedReason(g, c, "r", id);
+    if (denial) return forbidden(c, denial);
+    if (!knownIds.includes(id))
+      return error(404, "not-found", "Unknown Patient.");
+    return fhir(patientResource(id, patientRoleFor(id, c)));
+  }
+  const denial = patientDeniedReason(g, c, "s");
+  if (denial) return forbidden(c, denial);
+  const q = url.searchParams;
+  const filterId = q.get("_id");
+  const normalizedFilter = filterId?.replace(/^Patient\//, "");
+  if (g.patient && normalizedFilter && normalizedFilter !== g.patient)
+    return forbidden(c, "Patient outside grant context.");
+  let ids = g.patient
+    ? knownIds.filter((candidate) => candidate === g.patient)
+    : knownIds;
+  if (normalizedFilter)
+    ids = ids.filter((candidate) => candidate === normalizedFilter);
+  let resources = ids.map((candidate) =>
+    patientResource(candidate, patientRoleFor(candidate, c)),
+  );
+  const idQueries = q.getAll("identifier");
+  if (idQueries.length)
+    resources = resources.filter((r) =>
+      matchesIdentifierQuery(r.identifier, idQueries),
+    );
+  return fhir({
+    resourceType: "Bundle",
+    type: "searchset",
+    total: resources.length,
+    link: [{ relation: "self", url: url.href }],
+    entry: resources.map((resource) => ({
+      fullUrl: c.imagingBase + "/Patient/" + resource.id,
+      resource,
+      search: { mode: "match" },
+    })),
+  });
+}
+
 export async function imaging(
   req: Request,
   config: Config,
@@ -765,9 +881,19 @@ export async function imaging(
   const path = url.pathname.slice(prefix.length);
   if (!url.pathname.startsWith(prefix + "/"))
     return error(404, "not-found", "Unknown sandbox.");
+  const imagingPath = new URL(config.imagingBase).pathname.replace(/\/$/, "");
   try {
-    if (url.pathname === new URL(config.imagingBase).pathname + "/ImagingStudy")
+    if (url.pathname === imagingPath + "/ImagingStudy")
       return await search(url, config, grant);
+    if (
+      !anchored(config) &&
+      url.pathname.startsWith(imagingPath + "/Patient")
+    ) {
+      const m = /^\/Patient(?:\/([\w.-]+))?$/.exec(
+        url.pathname.slice(imagingPath.length),
+      );
+      if (m) return localPatient(url, m[1], config, grant);
+    }
     return await retrieve(path, req, config, grant);
   } catch (cause) {
     if (!config.archive) throw cause;

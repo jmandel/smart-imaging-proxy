@@ -7,6 +7,7 @@ import { clientTypes, externalDocument } from "./discovery";
 import { inventory } from "./archive";
 import { isDeepStrictEqual } from "node:util";
 import { example } from "./examples";
+import { datasetRoute } from "./dataset-export";
 import {
   openStore,
   config,
@@ -377,6 +378,8 @@ export function start(
       if (p === "/report") return page(true, false, true);
       if (p === "/report.js") return script("report");
       if (p.startsWith("/examples/")) return example(p);
+      if (p === "/dataset" || p.startsWith("/dataset/"))
+        return datasetRoute(p, origin);
       if (["/server-setup", "/setup/"].includes(p))
         return Response.redirect(origin + "/setup" + u.search);
       if (["/register", "/sandbox"].includes(p))
