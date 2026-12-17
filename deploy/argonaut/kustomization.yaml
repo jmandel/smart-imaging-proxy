@@ -11,4 +11,4 @@ configMapGenerator:
 images:
   - name: smart-imaging-reference
     newName: ghcr.io/jmandel/smart-imaging-proxy
-    digest: sha256:1d1f5e174bc5050197ae14b2e11a494cf19dd41880b08048d709b410f13c424d
+    digest: sha256:f171ff9f963e911c04e8487fc53e5b6e34e9f74dda02738cbe54ff62fa550d80
