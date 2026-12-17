@@ -16,7 +16,7 @@ test("Section Studies reports and DICOM inventories describe the same four artwo
     exp: Date.now() / 1000 + 300,
   };
   const studies = releasedStudies(c, grant);
-  expect(studies.map((s) => s.bytes.size)).toEqual([96, 128, 3, 192]);
+  expect(studies.map((s) => s.bytes.size)).toEqual([96, 128, 3, 320]);
   const path = "/fhir/DiagnosticReport";
   const result = (await clinical(
     new Request(c.base + path + "?patient=" + grant.patient),
@@ -32,6 +32,8 @@ test("Section Studies reports and DICOM inventories describe the same four artwo
     for (const group of s.series)
       for (const instance of group.instance) {
         const file = parseDicom(s.bytes.get(instance.uid)!);
+        expect(file.uint16("x00280010")).toBe([384, 384, 640, 320][i]);
+        expect(file.uint16("x00280011")).toBe([384, 384, 640, 320][i]);
         expect(file.string("x00080050")).toBe(s.accession);
         expect(file.string("x00100020")).toBe("AEXAMPLE01");
         expect(file.string("x0020000d")).toBe(s.uid);

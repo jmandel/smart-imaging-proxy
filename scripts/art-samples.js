@@ -1,5 +1,5 @@
-// Offline build only. Check out jmandel/le3d at ce38b8e beside this repository.
-import { makeData, makeStudy } from "../../le3d/imaging";
+// Offline build only. Check out jmandel/le3d at b6c99d3 beside this repository.
+import { makeStudy } from "../../le3d/imaging";
 import { series, part10 } from "../../le3d/dicom";
 import lib from "../../le3d/editions.json";
 import colors from "../../le3d/colors.json";
@@ -21,18 +21,18 @@ const samples = [
   [
     colors[0],
     "RGB-01",
-    "Scroll through the rotating strands. The stack contains 192 full-color sections.",
+    "Scroll through the rotating strands. The stack contains 320 full-color sections.",
   ],
 ];
 const manifest = [],
   cards = [];
 for (const [o, key, caption] of samples) {
-  const id = "art-example-" + key.toLowerCase(),
+  const id = "art-example-" + key.toLowerCase() + "-v2",
     accession = "ART" + key.replace("-", ""),
     date = "2026070" + (manifest.length + 1);
   const rgb = o.mod === "RGB";
   const groups = rgb
-    ? [{ frames: Object.values(series(o, makeData(o))), label: "Color" }]
+    ? [{ frames: Object.values(series(o)), label: "Color" }]
     : makeStudy(o);
   const description = o.mod + " · " + o.name;
   const study = {

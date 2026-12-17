@@ -316,7 +316,7 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
       [0, 96],
       [1, 128],
       [2, 3],
-      [3, 192],
+      [3, 320],
     ]) {
       if (index) await page.select("#study", String(index));
       await page.waitForFunction(

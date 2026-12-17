@@ -1,6 +1,6 @@
 [
   {
-    "id": "art-example-ct-05",
+    "id": "art-example-ct-05-v2",
     "description": "CT · Fault lines",
     "accession": "ARTCT05",
     "studyDate": "2026-07-01",
@@ -22,7 +22,7 @@
     ]
   },
   {
-    "id": "art-example-mr-02",
+    "id": "art-example-mr-02-v2",
     "description": "MR · Soft union",
     "accession": "ARTMR02",
     "studyDate": "2026-07-02",
@@ -51,7 +51,7 @@
     ]
   },
   {
-    "id": "art-example-xr-01",
+    "id": "art-example-xr-01-v2",
     "description": "XR · Counterpoint",
     "accession": "ARTXR01",
     "studyDate": "2026-07-03",
@@ -73,7 +73,7 @@
     ]
   },
   {
-    "id": "art-example-rgb-01",
+    "id": "art-example-rgb-01-v2",
     "description": "RGB · Braided light",
     "accession": "ARTRGB01",
     "studyDate": "2026-07-04",
@@ -81,8 +81,8 @@
     "site": "Section Studies",
     "report": {
       "reason": "Test DICOM retrieval with synthetic geometry.",
-      "findings": "Scroll through the rotating strands. The stack contains 192 full-color sections.",
-      "impression": "Synthetic test pattern. Scroll through the rotating strands. The stack contains 192 full-color sections."
+      "findings": "Scroll through the rotating strands. The stack contains 320 full-color sections.",
+      "impression": "Synthetic test pattern. Scroll through the rotating strands. The stack contains 320 full-color sections."
     },
     "series": [
       {
@@ -90,7 +90,7 @@
         "modality": "OT",
         "sopClass": "1.2.840.10008.5.1.4.1.1.7",
         "description": "Braided light / Color",
-        "instances": 192
+        "instances": 320
       }
     ]
   }

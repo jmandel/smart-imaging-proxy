@@ -57,7 +57,7 @@ Each run registers a new temporary client, uses the selected grant, checks study
 GET $ORIGIN/api/presets lists built-in environments. For any public setup S, GET S/info gives the clinical base, sample IDs, supported clientTypes and registration details. Check the optional fields before choosing an account.
 
 - sam-example has chest CT, brain MRI and two chest X-rays.
-- art-example in the shared demo has geometric test patterns. Expect 96 CT slices, paired 64-slice T1 and T2 series, three X-ray projections and 192 single-frame RGB Secondary Capture objects. Use artSearch with Art’s grant or the approved demo backend.
+- art-example in the shared demo has geometric test patterns. Expect 96 CT slices, paired 64-slice T1 and T2 series, three X-ray projections and 320 single-frame RGB Secondary Capture objects. Use artSearch with Art’s grant or the approved demo backend.
 - robin-example returns an empty search with a patient grant.
 - sam-guardian requires openid fhirUser. The actor is a RelatedPerson and the patient remains Sam. Only the CT is released.
 
