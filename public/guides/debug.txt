@@ -24,6 +24,7 @@ Use one effect per stage. Set times to 1 for one eligible request or omit times 
 - authorization — deny returns access_denied at the callback.
 - token — short sets expires_in to 60 seconds. reduced grants search only (.s). Inspect granted scopes after the next exchange.
 - search — empty returns HTTP 200 with no matches. page returns one match and its Endpoint per page. Follow each Bundle.link with relation next unchanged and with the bearer, even after a one-time condition clears. 503 returns Retry-After: 3. delay waits two seconds.
+- search.incomplete returns one matching study when several exist, or none otherwise, with an OperationOutcome warning and no total or continuation. Treat coverage as unknown. search.unlisted omits the last instance from the first multi-instance series on the page while keeping declared counts and retrieval intact. Try Sam’s CT. The client should flag Declared counts and the unexpected file in Instance inventory. Both effects are scoped to the registration. For a single response PUT {"search":{"effect":"unlisted","times":1}} or substitute "incomplete".
 - retrieval — 503 and delay behave as above. 406 simulates unavailable encoding. expired returns 403. partial returns HTTP 206 with a strict subset of whole DICOM objects for a multi-object request. Use a study or multi-instance series for this test.
 
 Search and retrieval injections carry X-Test-Condition such as search.503. They run after authorization checks. The guardian’s smaller inventory is an authorized result, distinct from a partial transfer.

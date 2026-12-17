@@ -107,3 +107,9 @@ The client checks discovery for the selected grant and examines advertised Backe
 The report samples routes using the current grant. A successful retrieval demonstrates access for this connection. It cannot establish the contents of other grants, the server’s internal authorization decisions, revocation behavior, or whether every source record was released. Review the server’s documentation for what advances meta.lastUpdated.
 
 App reports use observed requests. They identify search options, ordinary continuations, successful retrieval levels, later requests after an optional operation was declined, and timing after a simulated 503. Redacted routes cannot establish identical query parameters or whether the app displayed the result.
+
+## Search coverage and instance inventory
+
+A complete search covers the current grant. For example, Sam’s guardian can see one study. That can be a complete result. Search coverage checks each imaging server separately. A warning with code incomplete, a continuation left at the page limit or a difference from an estimated total leaves coverage unverified. Repeated studies or a looping next link need review.
+
+To compare failure cases, use a registered app’s private developer console. Under Study search, simulate Incomplete search once and search for Sam. The reference client shows the warning and keeps the available study usable. Then simulate Omit an instance from the FHIR list and search again. Compare Declared counts with Instance inventory after downloading the study. The first check compares FHIR counts with listed instances. The second checks the files actually returned. A retrieval with HTTP 206 is a separate condition. See [test conditions]($ORIGIN/guides/debug.txt) for API examples.

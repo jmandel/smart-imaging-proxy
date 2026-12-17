@@ -61,6 +61,18 @@ function fixture(study: SyntheticStudy | (typeof art)[number]) {
   return {
     ...study,
     series,
+    context:
+      "synthetic" in study
+        ? {
+            procedureCode: [
+              { text: study.description.replace(/^SYNTHETIC: /, "") },
+            ],
+            reasonCode: study.report
+              ? [{ text: study.report.reason }]
+              : undefined,
+            location: { display: study.site },
+          }
+        : undefined,
     get bytes() {
       if (!bytes.size) {
         const packed = gunzipSync(
@@ -416,6 +428,7 @@ async function search(url: URL, c: Config, g: Grant) {
       identifier,
       subject: { reference: patientReference(c, patient) },
       description: selected.description,
+      ...("context" in selected ? selected.context : undefined),
       started: selected.started,
       modality: [
         ...new Map(
@@ -478,6 +491,31 @@ async function search(url: URL, c: Config, g: Grant) {
     );
   }
   const total = entry.length / 2;
+  // Simulate a partial search without suggesting that the subset is exhaustive.
+  if (effect === "incomplete") {
+    const outcome = {
+      resource: {
+        resourceType: "OperationOutcome",
+        issue: [
+          {
+            severity: "warning",
+            code: "incomplete",
+            diagnostics:
+              "Simulated timeout. Additional matching studies may exist.",
+          },
+        ],
+      },
+      search: { mode: "outcome" },
+    };
+    return marked(
+      fhir({
+        ...bundle,
+        entry: [...entry.slice(0, total > 1 && count !== "0" ? 2 : 0), outcome],
+      }),
+      "search",
+      effect,
+    );
+  }
   const limit = count === null ? total : Number(count);
   const size = effect === "page" ? Math.min(1, limit) : limit;
   if (size && offset + size < total) {
@@ -492,6 +530,34 @@ async function search(url: URL, c: Config, g: Grant) {
   }
   // Each match and its included Endpoint must travel together.
   const page = entry.slice(2 * offset, 2 * (offset + size));
+  if (effect === "unlisted") {
+    // Modify only this response. The archive, declared totals and other clients stay intact.
+    for (const { resource } of page) {
+      if (!("series" in resource)) continue;
+      const index = resource.series.findIndex(
+        (group) => group.instance.length > 1,
+      );
+      if (index < 0) continue;
+      const changed = {
+        ...resource,
+        series: resource.series.map((g, i) =>
+          i === index ? { ...g, instance: g.instance.slice(0, -1) } : g,
+        ),
+      };
+      return marked(
+        fhir({
+          ...bundle,
+          total,
+          entry: page.map((e) =>
+            e.resource === resource ? { ...e, resource: changed } : e,
+          ),
+        }),
+        "search",
+        effect,
+      );
+    }
+    return fhir({ ...bundle, total, entry: page });
+  }
   return marked(fhir({ ...bundle, total, entry: page }), "search", effect);
 }
 

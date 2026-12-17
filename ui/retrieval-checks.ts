@@ -314,10 +314,19 @@ type Match = {
   identifier?: { system?: string; value?: string }[];
   meta?: { lastUpdated?: string };
 };
+class IncompleteSearch extends Error {}
 function searchResult(bytes: Uint8Array) {
   const bundle = JSON.parse(new TextDecoder().decode(bytes));
   if (bundle.resourceType !== "Bundle" || bundle.type !== "searchset")
     throw new Error();
+  if (
+    bundle.entry?.some(
+      (e: any) =>
+        e?.resource?.resourceType === "OperationOutcome" &&
+        e.resource.issue?.some((issue: any) => issue.code === "incomplete"),
+    )
+  )
+    throw new IncompleteSearch();
   return (bundle.entry ?? [])
     .map((e: { resource?: Match }) => e.resource)
     .filter((r?: Match) => r?.resourceType === "ImagingStudy") as Match[];
@@ -910,7 +919,15 @@ async function execute(c: Check, get: FetchCheck): Promise<Evidence> {
       ...outcome,
       problem: outcome.review ? "Invalid response" : undefined,
     };
-  } catch {
+  } catch (err) {
+    if (err instanceof IncompleteSearch)
+      return {
+        status,
+        requestId,
+        ...inconclusive(
+          "The server reported incomplete search results in OperationOutcome. Retry before comparing inventories.",
+        ),
+      };
     return {
       status,
       requestId,

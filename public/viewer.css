@@ -1139,6 +1139,7 @@
   font-size: 0.87rem;
   color: var(--accent);
 }
+.endpoint-source pre,
 .study-source pre {
   max-height: 45vh;
   overflow: auto;
@@ -1214,4 +1215,52 @@
 .viewer .load-images button {
   font-size: 0.9rem;
   padding: 0.5rem;
+}
+.viewer dl.study-facts > div {
+  display: grid;
+  grid-template-columns: minmax(6rem, 32%) minmax(0, 1fr);
+  gap: 0.6rem;
+  border-bottom: 1px solid var(--rule);
+  padding: 0.45rem 0;
+}
+.viewer dl.study-facts dt {
+  font-weight: 600;
+}
+.viewer dl.study-facts dd {
+  margin: 0;
+  font-family: inherit;
+  overflow-wrap: anywhere;
+}
+.viewer .endpoint-details details {
+  margin-top: 0.65rem;
+}
+.viewer .coverage-alert {
+  padding: 0.8rem;
+  border-inline-start: 3px solid var(--accent);
+  background: var(--tint);
+}
+.viewer .endpoint-note {
+  font-size: 0.87rem;
+  margin: 0.5rem 0;
+}
+.viewer .inspection .dicom-facts > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.2rem 0.7rem;
+  border-color: var(--rule);
+  padding: 0.34rem 0;
+  flex-wrap: wrap;
+}
+.viewer .dicom-facts dt {
+  font-weight: 600;
+  font-size: 0.88rem;
+}
+.viewer .dicom-facts dt span {
+  font-size: 0.84em;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.viewer .dicom-facts .long-value dd {
+  flex-basis: 100%;
 }

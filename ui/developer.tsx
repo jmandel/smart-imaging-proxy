@@ -78,6 +78,8 @@ const effects: Record<string, Record<string, string>> = {
   search: {
     empty: "No matches",
     page: "One study per page",
+    incomplete: "Incomplete search · FHIR warning",
+    unlisted: "Omit an instance from the FHIR list",
     "503": "503 · Retry after 3 seconds",
     delay: "Delay 2 seconds",
   },

@@ -195,7 +195,7 @@ export function clearDiagnostics(base: string) {
 const effects: Record<Stage, string[]> = {
   authorization: ["deny"],
   token: ["short", "reduced"],
-  search: ["empty", "page", "503", "delay"],
+  search: ["empty", "page", "incomplete", "unlisted", "503", "delay"],
   retrieval: ["503", "406", "delay", "partial", "expired"],
 };
 export function consume(

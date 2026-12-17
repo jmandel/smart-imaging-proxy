@@ -542,6 +542,123 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
   console.log(id, mode, "studies=" + studies.length, "image rendered");
 }
 
+async function checkPartialInventory(page: Page, origin: string) {
+  const base = origin + "/s/demo";
+  const res = await fetch(base + "/register", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      client_name: "Inventory checks",
+      grant_types: ["authorization_code"],
+      response_types: ["code"],
+      redirect_uris: [origin + "/viewer"],
+      token_endpoint_auth_method: "none",
+    }),
+  });
+  assert.equal(res.status, 201);
+  const reg = await res.json();
+  const set = async (effect: string) => {
+    const r = await fetch(base + "/conditions", {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + reg.debug_key,
+      },
+      body: JSON.stringify({ search: { effect, times: 1 } }),
+    });
+    assert.equal(r.status, 200);
+  };
+  await set("incomplete");
+  await page.setViewport({ width: 375, height: 840 });
+  await page.goto(
+    origin +
+      "/client?" +
+      new URLSearchParams({
+        iss: base + "/fhir",
+        mode: "patient",
+        client_id: reg.client_id,
+      }),
+  );
+  await ready(page, "#connect:enabled");
+  await page.click("#connect");
+  await ready(page, 'button[data-patient="sam-example"]');
+  await page.click('button[data-patient="sam-example"]');
+  await rendered(page);
+  await page.waitForSelector(".coverage-alert");
+  assert.match(
+    await page.$eval(".coverage-alert", (el) => el.textContent!),
+    /OperationOutcome/,
+  );
+  for (const selector of [
+    ".clinical-context",
+    ".clinical-report",
+    ".endpoint-details",
+    ".endpoint-details details",
+    ".endpoint-source",
+    "#browse .inspection",
+  ]) {
+    await page.click(selector + " summary");
+  }
+  assert.match(
+    await page.$eval(".clinical-context", (el) => el.textContent!),
+    /Persistent cough/,
+  );
+  assert.match(
+    await page.$eval(".endpoint-details", (el) => el.textContent!),
+    /Bundle fullUrl/,
+  );
+  assert.doesNotMatch(
+    await page.$eval(".endpoint-details", (el) => el.textContent!),
+    /\/wado\//,
+  );
+  assert.match(
+    await page.$eval("#browse .inspection", (el) => el.textContent!),
+    /Unsigned/,
+  );
+  assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+  await page.click(".endpoint-details .exchange-link");
+  assert.match(
+    await page.$eval(".call[open] summary", (el) => el.textContent!),
+    /ImagingStudy search/,
+  );
+  const open = async () => {
+    await page.click(".workflow-checks summary");
+    await page.waitForFunction(() =>
+      document
+        .querySelector(".report-info")
+        ?.textContent?.includes("Checks complete"),
+    );
+  };
+  const status = (title: string) =>
+    page.$$eval(
+      "tr[data-result]",
+      (rs, t) =>
+        rs
+          .find((r) => r.textContent?.startsWith(t))
+          ?.getAttribute("data-result"),
+      title,
+    );
+  await open();
+  assert.equal(await status("Search coverage"), "Unverified");
+  await page.click(".workflow-checks summary");
+  await set("unlisted");
+  await page.click("#search");
+  await page.waitForSelector("#study[aria-disabled=false]");
+  await rendered(page);
+  assert.equal(await page.$(".coverage-alert"), null);
+  assert.match(
+    await page.$eval("#controls [role=alert]", (el) => el.textContent!),
+    /differ from the FHIR instance list/,
+  );
+  await open();
+  assert.equal(await status("Search coverage"), "Passed");
+  assert.equal(await status("Declared counts"), "Review");
+  assert.equal(await status("Instance inventory"), "Review");
+  console.log(
+    "Partial search, unlisted instance and clinical, Endpoint and pixel details passed",
+  );
+}
+
 const hosted = process.argv.includes("--hosted");
 const server = hosted
   ? {
@@ -562,6 +679,14 @@ try {
         : [],
   });
   try {
+    if (!hosted || process.env.TEST_INVENTORY) {
+      const context = await browser.createBrowserContext();
+      try {
+        await checkPartialInventory(await context.newPage(), server.url.origin);
+      } finally {
+        await context.close();
+      }
+    }
     await checkTheme(browser, server.url.origin);
     const patientContext = await browser.createBrowserContext();
     try {

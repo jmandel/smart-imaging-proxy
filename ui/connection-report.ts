@@ -88,15 +88,7 @@ export function connectionReport(): Snapshot {
       f.requestId,
     );
   rows.push(...s.pages.map((r) => ({ ...r })));
-  if (s.inventory.length && !s.searchComplete && !s.busy)
-    observed(
-      row(
-        "FHIR",
-        "Search coverage",
-        "Unverified",
-        "Incomplete results. Check pagination links and OperationOutcome entries.",
-      ),
-    );
+  rows.push(...s.coverage);
   const released = s.studies.filter((t) => t.retrievable);
   if (
     s.inventory.length &&
@@ -500,7 +492,12 @@ export function connectionReport(): Snapshot {
         "Instance inventory",
         sum("missing") + sum("extra") + sum("duplicates"),
         "No missing, unexpected or duplicate instances within each response.",
-        "Check for release changes, derived images and duplicate parts.",
+        sum("extra") +
+          " unlisted, " +
+          sum("missing") +
+          " missing and " +
+          sum("duplicates") +
+          " duplicate instances across sampled responses. Compare the FHIR list with the returned files and check for changes in release policy.",
         "Check",
       ],
     ];

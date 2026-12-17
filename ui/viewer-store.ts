@@ -1,6 +1,7 @@
 import type { StudyMetadata } from "./study-label";
 import {
   resolveEndpoint,
+  searchCoverage,
   discoveryChecks,
   grantChecks,
   fhirChecks,
@@ -41,16 +42,27 @@ import {
 } from "./viewer-patient";
 import { create } from "zustand";
 import { multipart, decode, type Part } from "./viewer-dicom";
+type Coding = { code?: string; display?: string; system?: string };
+type Concept = { text?: string; coding?: Coding[] };
+type Reference = { reference?: string; display?: string };
 type Link = { endpoint?: { reference: string }[] };
 type Endpoint = {
   resourceType: string;
   id: string;
-  connectionType?: { code: string };
+  connectionType?: Coding;
+  status?: string;
+  name?: string;
+  payloadType?: Concept[];
+  payloadMimeType?: string[];
+  code?: Concept;
+  performedDateTime?: string;
   address?: string;
 };
 type Instance = { number?: number; uid: string; sopClass?: { code?: string } };
 type Series = Link & {
-  modality?: { code?: string; display?: string };
+  modality?: Coding;
+  bodySite?: Coding;
+  laterality?: Coding;
   description?: string;
   uid: string;
   instance?: Instance[];
@@ -66,6 +78,13 @@ type Study = Link &
       value: string;
       type?: { coding?: { code?: string }[] };
     }[];
+    procedureReference?: Reference;
+    reasonCode?: Concept[];
+    reasonReference?: Reference[];
+    location?: Reference;
+    referrer?: Reference;
+    interpreter?: Reference[];
+    basedOn?: Reference[];
     contained?: Endpoint[];
     series?: Series[];
   };
@@ -73,7 +92,10 @@ export type Report = {
   identifier?: Study["identifier"];
   imagingStudy?: ReportRef[];
   traceId?: string;
-  code?: { text?: string };
+  code?: Concept;
+  issued?: string;
+  performer?: Reference[];
+  resultsInterpreter?: Reference[];
   effectiveDateTime?: string;
   status?: string;
   presentedForm?: { contentType: string; data?: string }[];
@@ -185,6 +207,7 @@ const initial = {
   checking: "",
   planned: 0,
   inventory: [] as Finding[],
+  coverage: [] as Row[],
   discoveryRows: [] as Row[],
   grantRows: [] as Row[],
   pages: [] as Row[],
@@ -565,6 +588,7 @@ async function discover() {
     calls: [],
     steps: [],
     inventory: [],
+    coverage: [],
     pages: [],
     planned: 0,
     spot: [],
@@ -936,13 +960,19 @@ async function exchange(params: Record<string, string>) {
         new URLSearchParams({ patient: grant.patient });
       const visited = new Set<string>();
       const reports: Report[] = [];
-      let mismatches = 0;
+      let mismatches = 0,
+        incompleteReports = false;
       while (next && visited.size < 50 && !visited.has(next)) {
         visited.add(next);
         const res: Response = await request(next, { headers: authorize() });
         const bundle = await res.json();
         if (bundle.resourceType !== "Bundle") throw Error();
         for (const { resource: r } of bundle.entry ?? []) {
+          if (
+            r?.resourceType === "OperationOutcome" &&
+            r.issue?.some((i: { code: string }) => i.code === "incomplete")
+          )
+            incompleteReports = true;
           if (
             r?.resourceType !== "DiagnosticReport" ||
             ["cancelled", "entered-in-error"].includes(r.status)
@@ -967,7 +997,7 @@ async function exchange(params: Record<string, string>) {
         next = link ? new URL(link, next).href : undefined;
         set({ reports: [...reports], reportMismatches: mismatches });
       }
-      if (next)
+      if (next || incompleteReports)
         set({ reportStatus: "Some report pages could not be checked." });
     } catch {
       set({
@@ -991,23 +1021,26 @@ function imagingStudy(
   const uid = resource.identifier
     ?.find((id) => id.system === "urn:dicom:uid")
     ?.value?.replace(/^urn:oid:/, "");
-  function endpoint(source: Link) {
+  function resolve(ref: string) {
+    return resolveEndpoint(ref, resource, bundle.entry, imaging) as
+      Endpoint | undefined;
+  }
+  function chosenReference(source: Link) {
     for (const ref of source?.endpoint ?? []) {
       const target = ref.reference;
       if (!target) continue;
-      const linked = resolveEndpoint(
-        target,
-        resource,
-        bundle.entry,
-        imaging,
-      ) as Endpoint | undefined;
+      const linked = resolve(target);
       if (
         linked?.resourceType === "Endpoint" &&
         linked.connectionType?.code === "dicom-wado-rs" &&
         linked.address
       )
-        return linked.address;
+        return target;
     }
+  }
+  function endpoint(source: Link) {
+    const ref = chosenReference(source);
+    return ref ? resolve(ref)?.address : undefined;
   }
   const wrongPatient = !patientMatches(
     resource.subject?.reference,
@@ -1025,6 +1058,8 @@ function imagingStudy(
     resource,
     uid,
     endpoint,
+    resolve,
+    chosenReference,
     retrievable,
     wrongPatient,
     fullUrl,
@@ -1042,6 +1077,7 @@ export async function search() {
     planned: 0,
     spot: [],
     inventory: [],
+    coverage: [],
     pages: [],
     searchComplete: false,
   });
@@ -1051,6 +1087,11 @@ export async function search() {
   const totals: string[] = [];
   for (const { imaging, patient } of searches) {
     const before = studies.length;
+    const visited = new Set<string>(),
+      studyIds = new Set<string>();
+    const totalsSeen = new Set<number>();
+    let outcomeTrace: string | undefined,
+      repeated = false;
     let pages = 0,
       wrongType = false,
       wrongSubject = false;
@@ -1067,6 +1108,8 @@ export async function search() {
         _include: "ImagingStudy:endpoint",
       });
     for (let page = 0; next && page < 50; page++) {
+      if (visited.has(next)) break;
+      visited.add(next);
       const response: Response = await request(next, { headers: authorize() });
       const bundle = await response.json();
       const rows = fhirChecks(
@@ -1086,6 +1129,8 @@ export async function search() {
       if (bundle.resourceType !== "Bundle")
         fail("Expected a FHIR search Bundle.");
       pages++;
+      if (Number.isSafeInteger(bundle.total) && bundle.total >= 0)
+        totalsSeen.add(bundle.total);
       wrongType ||= bundle.type !== "searchset";
       for (const { resource: r, fullUrl } of bundle.entry ?? []) {
         if (r?.resourceType === "ImagingStudy") {
@@ -1099,26 +1144,50 @@ export async function search() {
             get().calls.at(-1)?.traceId,
           );
           wrongSubject ||= match.wrongPatient;
+          if (match.uid) {
+            if (studyIds.has(match.uid)) repeated = true;
+            studyIds.add(match.uid);
+          }
           studies.push(match);
         }
         if (
           r?.resourceType === "OperationOutcome" &&
           r.issue?.some((i: { code: string }) => i.code === "incomplete")
         )
-          incomplete = true;
+          outcomeTrace = get().calls.at(-1)?.traceId;
       }
       const link: string | undefined = bundle.link?.find(
         (l: { relation: string }) => l.relation === "next",
       )?.url;
       next = link ? new URL(link, next).href : null;
     }
-    incomplete ||= !!next;
+    const count = studies.length - before;
+    const coverage = searchCoverage(
+      {
+        count,
+        totals: [...totalsSeen],
+        reported: !!outcomeTrace,
+        repeated,
+        continuation: next
+          ? visited.has(next)
+            ? "cycle"
+            : "limit"
+          : undefined,
+      },
+      totals.length + 1,
+    );
+    incomplete ||= coverage.result !== "Passed";
+    set((s) => ({
+      coverage: [
+        ...s.coverage,
+        { ...coverage, requestId: outcomeTrace ?? s.calls.at(-1)?.traceId },
+      ],
+    }));
     const issues = [
       wrongType ? "Expected a searchset Bundle." : "",
       wrongSubject
         ? "A study subject differs from the requested patient. Check the patient namespace."
         : "",
-      next ? "More pages remain after the client’s 50-page limit." : "",
     ].filter(Boolean);
     set((s) => ({
       inventory: [
@@ -1482,6 +1551,14 @@ export async function retrieve() {
       response.headers.get("content-type") || "",
     );
     await rememberRetrieval(accept, u, response, bytes, objects, index);
+    const inventory = evidence.get(u)?.metrics;
+    if (
+      inventory &&
+      (inventory.extra || inventory.missing || inventory.duplicates)
+    )
+      warnings.add(
+        "The downloaded files differ from the FHIR instance list. See Instance inventory in the server conformance report.",
+      );
     const info = [
       bytes.byteLength.toLocaleString() +
         " bytes · " +

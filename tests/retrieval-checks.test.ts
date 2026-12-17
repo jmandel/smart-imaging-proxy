@@ -237,3 +237,34 @@ test("patient searches keep remote identity absolute and repeat local searches u
     ]).review,
   ).toBeFalsy();
 });
+
+test("incomplete OperationOutcome is inconclusive for follow-up searches", async () => {
+  const checks = planChecks([target], new Map()).filter(
+    (c) => c.title === "Study UID search" || c.title === "Updated since",
+  );
+  let rows: CheckFinding[] = [];
+  await runRetrievalChecks(
+    checks,
+    new Map(),
+    async () =>
+      Response.json({
+        resourceType: "Bundle",
+        type: "searchset",
+        entry: [
+          {
+            search: { mode: "outcome" },
+            resource: {
+              resourceType: "OperationOutcome",
+              issue: [{ code: "incomplete", severity: "warning" }],
+            },
+          },
+        ],
+      }),
+    (r) => (rows = r),
+  );
+  expect(rows).toHaveLength(2);
+  for (const r of rows) {
+    expect(r.inconclusive).toBeTrue();
+    expect(r.detail).toContain("OperationOutcome");
+  }
+});

@@ -446,18 +446,23 @@ export function fhirChecks(
     const seriesIds = new Set(),
       instanceIds = new Set();
     let total = 0;
-    const count = (n: unknown, expected: number) => {
+    const count = (n: unknown, expected: number, kind: string) => {
       if (n === undefined) return;
       nCounts++;
       if (n !== expected)
         mark(
           "counts",
           i,
-          "Declared series or instance count differs from the listed inventory. Check the release policy and FHIR mapping.",
+          kind +
+            " · declared " +
+            String(typeof n === "number" ? n : "invalid count") +
+            " but listed " +
+            expected +
+            ". Check the release policy and FHIR mapping.",
         );
     };
     const root = wado(s, s);
-    if (root) count(s.numberOfSeries, groups.length);
+    if (root) count(s.numberOfSeries, groups.length, "Study series");
     if (root && !groups.length)
       mark("series", i, "An available study has no released series.");
     for (const [j, g] of groups.entries()) {
@@ -476,7 +481,11 @@ export function fhirChecks(
           `Series ${j + 1} needs a unique DICOM UID, modality code and listed instances.`,
         );
       seriesIds.add(g?.uid);
-      count(g?.numberOfInstances, items.length);
+      count(
+        g?.numberOfInstances,
+        items.length,
+        "Series " + (j + 1) + " instances",
+      );
       total += items.length;
       for (const [k, item] of items.entries()) {
         if (
@@ -495,7 +504,7 @@ export function fhirChecks(
     }
     nItems += total;
     if (root || (groups.length && groups.every((g) => wado(s, g))))
-      count(s.numberOfInstances, total);
+      count(s.numberOfInstances, total, "Study instances");
     for (const ref of [s, ...groups].flatMap((r) => list(r?.endpoint))) {
       const id = ref?.reference;
       const target = resolveEndpoint(id, s, entries, imaging);
@@ -619,4 +628,50 @@ export function fhirChecks(
     ),
   );
   return rows;
+}
+
+export function searchCoverage(
+  input: {
+    count: number;
+    totals: number[];
+    reported: boolean;
+    repeated: boolean;
+    continuation?: "cycle" | "limit";
+  },
+  server: number,
+) {
+  const { count, totals, reported, repeated, continuation } = input;
+  const issues = [
+    reported &&
+      "The server reported an incomplete search in OperationOutcome. Additional studies may exist.",
+    continuation === "cycle" &&
+      "A next link repeated. The client stopped to avoid a loop.",
+    continuation === "limit" && "More results remain after 50 pages.",
+    repeated && "A Study Instance UID appeared more than once in this search.",
+    totals.length > 1 && "The reported total changed between pages.",
+    !continuation &&
+      totals.length === 1 &&
+      totals[0] !== count &&
+      "The server reported " +
+        totals[0] +
+        " matches and returned " +
+        count +
+        ". The total may be an estimate.",
+  ].filter(Boolean);
+  return row(
+    "FHIR",
+    "Search coverage",
+    repeated || continuation === "cycle"
+      ? "Review"
+      : issues.length
+        ? "Unverified"
+        : "Passed",
+    issues.join(" ") ||
+      "Reached the end of the search with " +
+        count +
+        " matches." +
+        (totals.length ? " The supplied total agrees." : " No total supplied."),
+    "Check",
+    "Search " + server,
+  );
 }

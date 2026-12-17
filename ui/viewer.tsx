@@ -1,4 +1,4 @@
-import { reportMatch } from "./clinical-links";
+import { Exchange, StudyDetails, ClinicalReport } from "./study-details";
 import { StudyPicker } from "./study-picker";
 import { Featured, IdentityTools, Share, Submission } from "./sharing";
 import {
@@ -41,7 +41,6 @@ import {
   search,
   retrieve,
   previewStudy,
-  type Report,
   select,
   display,
   labels,
@@ -937,8 +936,20 @@ function Calls() {
   );
 }
 function Progress() {
-  const { steps, status, error, busy, retry, connected, grantContext, calls } =
-    useViewer();
+  const {
+    steps,
+    status,
+    error,
+    busy,
+    retry,
+    connected,
+    grantContext,
+    calls,
+    iss,
+    tokenEndpoint,
+    usedOverride,
+    coverage,
+  } = useViewer();
   return (
     <section className="card steps" data-error={!!error}>
       <h2>API workflow</h2>
@@ -977,11 +988,24 @@ function Progress() {
       {grantContext.length > 0 && (
         <details className="inspection">
           <summary>Discovery and granted access</summary>
+          <p>
+            Clinical FHIR · {iss}
+            <br />
+            Token endpoint · {tokenEndpoint}
+          </p>
           {grantContext.map((g) => (
             <p key={g.imaging}>
-              Imaging FHIR · {g.imaging}
+              {usedOverride
+                ? "Manual override"
+                : g.imaging === iss.replace(/\/+$/, "")
+                  ? "Shared FHIR base"
+                  : "Associated imaging server"}{" "}
+              · {g.imaging}
               <br />
-              Patient base · {g.patientBase || g.imaging}
+              {g.imaging === g.patientBase
+                ? "Local patient IDs"
+                : "Patient references point to"}{" "}
+              · {g.patientBase || g.imaging}
               <br />
               Patient · {g.patient}
               <br />
@@ -998,6 +1022,15 @@ function Progress() {
           ))}
         </details>
       )}
+      {coverage
+        .filter((row) => row.result !== "Passed")
+        .map((row) => (
+          <p className="coverage-alert" role="alert" key={row.source}>
+            <strong>{row.source} · Check coverage</strong>
+            <br />
+            {row.detail} <Exchange id={row.requestId} />
+          </p>
+        ))}
       <p id="status" role="status">
         {status}
       </p>
@@ -1026,83 +1059,6 @@ function Progress() {
         Disconnect
       </button>
     </section>
-  );
-}
-function Exchange({ id }: { id?: string }) {
-  const index = useViewer((s) => s.calls.findIndex((c) => c.traceId === id));
-  if (index < 0) return null;
-  return (
-    <button
-      className="exchange-link"
-      onClick={() => {
-        const el = document.querySelector<HTMLDetailsElement>(
-          "#exchange-" + index,
-        );
-        if (el) {
-          el.open = true;
-          el.querySelector("summary")?.focus({ preventScroll: true });
-          el.scrollIntoView({ block: "center" });
-        }
-      }}
-    >
-      Inspect request {index + 1}
-    </button>
-  );
-}
-function ClinicalReport() {
-  const { reports, reportStatus, reportMismatches, studies, study, iss } =
-    useViewer();
-  const selected = studies[+study];
-  return (
-    <>
-      {reportStatus && <p>{reportStatus}</p>}
-      {reportMismatches > 0 && (
-        <p role="alert">
-          Excluded {reportMismatches} clinical report(s) with a missing or
-          different patient reference.
-        </p>
-      )}
-      {selected &&
-        reports
-          .filter(
-            (r) =>
-              Array.isArray(r.imagingStudy) &&
-              r.imagingStudy.some(
-                (ref) => ref && reportMatch(ref, selected, iss),
-              ),
-          )
-          .map((report, i) => (
-            <ReportBody key={study + "-" + i} report={report} />
-          ))}
-    </>
-  );
-}
-function ReportBody({ report }: { report: Report }) {
-  const attachment = report.presentedForm?.find(
-    (a) => a.contentType?.split(";")[0] === "text/plain",
-  )?.data;
-  let text = "";
-  if (attachment && attachment.length < 100000) {
-    try {
-      text = new TextDecoder().decode(
-        Uint8Array.from(atob(attachment), (c) => c.charCodeAt(0)),
-      );
-    } catch {}
-  }
-  return (
-    <details className="clinical-report">
-      <summary>
-        Clinical report ·{" "}
-        {report.conclusion || report.code?.text || "View report"}
-      </summary>
-      <p>
-        {[report.code?.text, report.status, report.effectiveDateTime]
-          .filter(Boolean)
-          .join(" · ")}
-      </p>
-      <Exchange id={report.traceId} />
-      {text && <p className="report-text">{text}</p>}
-    </details>
   );
 }
 function Controls() {
@@ -1142,31 +1098,7 @@ function Controls() {
       )}
       <ClinicalReport />
       {selected && !selected.wrongPatient && (
-        <details className="inspection">
-          <summary>Study search and retrieval links</summary>
-          <p>
-            Imaging FHIR · {selected.imaging} <Exchange id={selected.traceId} />
-          </p>
-          {[selected.resource, ...options].map((g, i) => {
-            const target = selected.endpoint(g);
-            let destination = "";
-            if (target)
-              try {
-                destination = new URL(target).origin + "/…";
-              } catch {
-                destination = "Invalid address";
-              }
-            return (
-              <div key={i}>
-                {i ? options[i - 1].description || "Series " + i : "Study"} ·{" "}
-                {destination ||
-                  (i && selected.endpoint(selected.resource)
-                    ? "Uses study link"
-                    : "No direct link")}
-              </div>
-            );
-          })}
-        </details>
+        <StudyDetails key={study} selected={selected} />
       )}
       {partial && <p role="alert">{partial}</p>}
       {selected?.retrievable && !busy && (series !== "" || !parts.length) && (
@@ -1405,7 +1337,7 @@ function Images() {
         {h && (
           <details className="inspection">
             <summary>Inspect DICOM tags</summary>
-            <dl>
+            <dl className="dicom-facts">
               {Object.entries({
                 "Study UID (0020,000D)": h.study,
                 "Series UID (0020,000E)": h.series,
@@ -1418,12 +1350,42 @@ function Images() {
                 "Position (0020,0032)": h.position?.join(", "),
                 "Orientation (0020,0037)": h.orientation?.join(", "),
                 "Photometric interpretation (0028,0004)": h.photo,
+                "Transfer syntax (0002,0010)": h.syntax,
+                "Rows × columns (0028,0010–0011)":
+                  h.rows && h.columns ? h.rows + " × " + h.columns : undefined,
+                "Frames (0028,0008)": h.frames,
+                "Pixel spacing in mm (0028,0030)": h.spacing?.join(" × "),
+                "Samples per pixel (0028,0002)": h.samples,
+                "Planar configuration (0028,0006)":
+                  h.planar === 0
+                    ? "0 · Interleaved"
+                    : h.planar === 1
+                      ? "1 · Separate planes"
+                      : h.planar,
                 "Bits allocated (0028,0100)": h.bits,
+                "Bits stored (0028,0101)": h.stored,
+                "High bit (0028,0102)": h.highBit,
+                "Pixel representation (0028,0103)":
+                  h.representation === 0
+                    ? "0 · Unsigned"
+                    : h.representation === 1
+                      ? "1 · Signed"
+                      : h.representation,
+                "Window center (0028,1050)": h.windowCenter,
+                "Window width (0028,1051)": h.windowWidth,
+                "Rescale slope (0028,1053)": h.slope,
+                "Rescale intercept (0028,1052)": h.intercept,
               }).map(
                 ([k, v]) =>
                   v != null && (
-                    <div key={k}>
-                      <dt>{k}</dt>
+                    <div
+                      key={k}
+                      className={String(v).length > 18 ? "long-value" : ""}
+                    >
+                      <dt>
+                        {k.slice(0, k.lastIndexOf(" ("))}{" "}
+                        <span>{k.slice(k.lastIndexOf("("))}</span>
+                      </dt>
                       <dd>{v}</dd>
                     </div>
                   ),

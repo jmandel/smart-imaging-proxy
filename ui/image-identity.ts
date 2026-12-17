@@ -36,6 +36,16 @@ export function headers(bytes: Uint8Array) {
     columns: d.uint16("x00280011"),
     photo: str("00280004"),
     bits: d.uint16("x00280100"),
+    stored: d.uint16("x00280101"),
+    highBit: d.uint16("x00280102"),
+    representation: d.uint16("x00280103"),
+    samples: d.uint16("x00280002"),
+    planar: d.uint16("x00280006"),
+    spacing: vector("00280030", 2),
+    windowCenter: str("00281050"),
+    windowWidth: str("00281051"),
+    slope: str("00281053"),
+    intercept: str("00281052"),
   };
 }
 export function orderImages(

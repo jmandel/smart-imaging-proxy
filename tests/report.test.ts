@@ -1,3 +1,4 @@
+import { searchCoverage } from "../ui/payload-checks";
 import { test, expect } from "bun:test";
 import {
   discoveryChecks,
@@ -204,4 +205,18 @@ test("discovery validates the active grant and advertised backend configuration"
   expect(
     rows.find((r) => r.title === "Backend client authentication")?.result,
   ).toBe("Passed");
+});
+
+test("inventory coverage respects limited grants, estimates and incomplete pages", () => {
+  const check = (overrides: Partial<Parameters<typeof searchCoverage>[0]>) =>
+    searchCoverage(
+      { count: 1, totals: [1], reported: false, repeated: false, ...overrides },
+      1,
+    ).result;
+  expect(check({})).toBe("Passed");
+  expect(check({ totals: [] })).toBe("Passed");
+  expect(check({ totals: [4] })).toBe("Unverified");
+  expect(check({ reported: true })).toBe("Unverified");
+  expect(check({ continuation: "cycle" })).toBe("Review");
+  expect(check({ repeated: true })).toBe("Review");
 });

@@ -206,7 +206,7 @@ export const groups: Record<string, Entry[]> = {
     ],
     [
       "Search coverage",
-      "Records whether the client reached the end of the available results. Partial results can leave studies unexamined.",
+      "Follows next links, looks for incomplete outcomes and repeated study UIDs, and compares matches with supplied totals. Totals can be estimates. This check cannot establish how many studies exist outside the grant.",
       find,
       search,
     ],

@@ -380,3 +380,44 @@ test("app report uses observed successful retrieval levels and ordinary continua
     rows.find((r) => r.title === "Optional retrieval fallback")?.detail,
   ).toContain("succeeded");
 });
+
+test("incomplete searches are explicit and unlisted instances are confined to one response", async () => {
+  const a = await client(),
+    b = await client();
+  await a.set({ search: { effect: "incomplete", times: 1 } });
+  const r = await a.get();
+  expect(marker(r)).toBe("search.incomplete");
+  const partial = await r.json();
+  expect(partial.total).toBeUndefined();
+  expect(partial.entry).toHaveLength(3);
+  expect(partial.entry[2]).toMatchObject({
+    search: { mode: "outcome" },
+    resource: {
+      resourceType: "OperationOutcome",
+      issue: [{ code: "incomplete" }],
+    },
+  });
+  expect((await a.get(path(partial))).status).toBe(200);
+  expect((await (await a.get()).json()).total).toBe(4);
+  await a.set({ search: { effect: "unlisted", times: 1 } });
+  const response = await a.get();
+  expect(marker(response)).toBe("search.unlisted");
+  const result = await response.json();
+  const study = result.entry[0].resource;
+  const first = study.series[0];
+  expect(first.instance.length).toBe(first.numberOfInstances - 1);
+  const download = await a.get(path(result));
+  const checked = compareInventory(
+    await download.bytes(),
+    download.headers.get("content-type")!,
+    study.identifier[0].value.slice(8),
+    study.series,
+  );
+  expect(checked.metrics?.extra).toBe(1);
+  for (const app of [a, b]) {
+    const clean = await (await app.get()).json();
+    expect(clean.entry[0].resource.series[0].instance).toHaveLength(
+      first.numberOfInstances,
+    );
+  }
+});
