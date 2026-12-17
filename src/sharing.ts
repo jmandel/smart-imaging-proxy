@@ -1,3 +1,4 @@
+import { connectionKey } from "./connection-match";
 import { Database } from "bun:sqlite";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { SignJWT, generateKeyPair, exportJWK, importJWK, type JWK } from "jose";
@@ -198,6 +199,17 @@ export function sharing(path: string) {
     )
       .filter((r) => parse(r).identity === "shared")
       .map(view);
+  // The queue is bounded to 5,000 records. Rebuild the index from existing
+  // submissions on startup, including unlisted connections and prior reviews.
+  const fingerprints = new Map<string, string>();
+  const fingerprint = (r: any) =>
+    createHash("sha256").update(connectionKey(r)).digest("hex");
+  for (const r of list("")) fingerprints.set(r.id, fingerprint(r));
+  const submitted = (hash: string, except?: string) => {
+    for (const [id, value] of fingerprints)
+      if (id !== except && hash === value) return true;
+    return false;
+  };
   async function route(req: Request, p: string) {
     const method = req.method,
       read = method === "GET" || method === "HEAD";
@@ -272,6 +284,14 @@ export function sharing(path: string) {
     }
     if (p === "/api/connections" && read)
       return json(list("where state='featured'"));
+    if (p === "/api/connections/match" && method === "POST") {
+      if (typeof body.hash !== "string" || !/^[0-9a-f]{64}$/.test(body.hash))
+        return error("Expected a SHA-256 digest.");
+      return json(
+        { submitted: submitted(body.hash) },
+        { headers: { "Cache-Control": "no-store" } },
+      );
+    }
     const cid = p.match(/^\/api\/connections\/([\w-]+)$/)?.[1];
     if (p === "/api/connections" || cid) {
       const row = cid ? connection(cid) : null;
@@ -289,6 +309,7 @@ export function sharing(path: string) {
         return error("Use the private management link.", 403);
       if (method === "DELETE" && row) {
         db.run("delete from shared_connections where id=?", [row.id]);
+        fingerprints.delete(row.id);
         log(parse(row).identity, row.id, "", "withdrawn");
         return json({ removed: true });
       }
@@ -334,6 +355,9 @@ export function sharing(path: string) {
         override: body.override ? endpoint(body.override) : "",
         tokenEndpoint: signed ? endpoint(body.tokenEndpoint) : "",
       });
+      const hash = fingerprint(JSON.parse(data));
+      if (submitted(hash, id) && fingerprints.get(id) !== hash)
+        return error("This connection has already been submitted.", 409);
       if (row) {
         if (
           !db.run(
@@ -349,6 +373,7 @@ export function sharing(path: string) {
           data,
           Date.now(),
         ]);
+      fingerprints.set(id, hash);
       log(ident, id, "", "submitted");
       return json(
         { ...view(connection(id)!), owner },

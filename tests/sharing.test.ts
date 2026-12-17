@@ -1,3 +1,4 @@
+import { connectionHash, connectionKey } from "../src/connection-match";
 import { test, expect } from "bun:test";
 import { start } from "../src/server";
 import { decodeProtectedHeader } from "jose";
@@ -147,7 +148,31 @@ test("review links, approvals, revisions and stable reference identity", async (
       "",
       403,
     );
-    const submitted = await call("/api/connections", draft, "", 201);
+    const match = async (data: typeof draft) =>
+      call("/api/connections/match", {
+        hash: await connectionHash(connectionKey(data)),
+      });
+    expect(await match(draft)).toEqual({ submitted: false });
+    const submit = () =>
+      fetch(root + "/api/connections", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(draft),
+      });
+    const attempts = await Promise.all([submit(), submit()]);
+    expect(attempts.map((r) => r.status).sort()).toEqual([201, 409]);
+    const submitted = await attempts.find((r) => r.ok)!.json();
+    const same = {
+      ...draft,
+      name: "Renamed",
+      iss: draft.iss + "/",
+      scope: "  " + draft.scope + "  ",
+    };
+    expect(await match(same)).toEqual({ submitted: true });
+    expect(await match({ ...draft, patient: "other" })).toEqual({
+      submitted: false,
+    });
+    await call("/api/connections", same, "", 409);
     const url = "/api/connections/" + submitted.id;
     const review = "/api/admin/connections";
     const decide = (state: string, version: number, status = 200) =>
@@ -192,6 +217,7 @@ test("review links, approvals, revisions and stable reference identity", async (
     const first = await token(ticket.key);
     await call(url, undefined, "", 404);
     await decide("approved", 1);
+    expect(await match(draft)).toEqual({ submitted: true });
     expect((await call("/api/connections")).length).toBe(0);
     expect(await token()).toBe(first);
     await call(sharedPath, { ...signing, client: "another" }, "", 403);
@@ -240,7 +266,9 @@ test("review links, approvals, revisions and stable reference identity", async (
     server = start(0, dir + "/db");
     expect(await call("/client/jwks")).toEqual(shared);
     expect((await call(identity.url)).keys[0].kid).toBe(second);
+    expect(await match(draft)).toEqual({ submitted: true });
     await call(url, undefined, submitted.owner, 200, "DELETE");
+    expect(await match(draft)).toEqual({ submitted: false });
     await call(url, undefined, submitted.owner, 404);
   } finally {
     await server.stop();
@@ -248,4 +276,28 @@ test("review links, approvals, revisions and stable reference identity", async (
     if (previous === undefined) delete process.env.ADMIN_TOKEN;
     else process.env.ADMIN_TOKEN = previous;
   }
+});
+
+test("public sharing key ignores scope order, name and unused signing fields", () => {
+  const pub = {
+    iss: "https://example.org/fhir",
+    scope: "launch/patient patient/ImagingStudy.rs",
+    client: "viewer",
+    alg: "RS384",
+  };
+  expect(connectionKey(pub)).toBe(
+    connectionKey({
+      ...pub,
+      scope: "patient/ImagingStudy.rs launch/patient",
+      alg: "ES256",
+      patient: "sam",
+    }),
+  );
+  expect(connectionKey(pub)).not.toBe(connectionKey({ ...pub, signed: true }));
+  expect(connectionKey(pub)).not.toBe(
+    connectionKey({ ...pub, client: "second" }),
+  );
+  expect(connectionKey(pub)).not.toBe(
+    connectionKey({ ...pub, scope: "launch/patient" }),
+  );
 });

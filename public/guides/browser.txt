@@ -32,11 +32,11 @@ Encode query values. Use public information only. Opening a setup link leaves re
 
 ## Share a tested connection
 
-After connecting with the shared reference client, open Share connection. Dedicated clients stay private for key rotation tests. Check the name, server URLs, client ID, access method, scopes, identity, and any synthetic backend patient identifiers. Submit for approval sends a snapshot to the organizer. Only include public settings. A user authorization grant never supplies a patient ID to the listing.
+Share connection appears for new configurations of the shared reference client. Built-in sandbox defaults, shared links and existing submissions skip this prompt. The browser checks for an existing submission using a SHA-256 hash of the connection settings. Changing the name or reordering scopes does not create a new connection. Dedicated clients stay private for key rotation tests. Check the name, server URLs, client ID, access method, scopes, identity, and any synthetic backend patient identifiers. Submit for approval sends a snapshot to the organizer. Only include public settings. A user authorization grant never supplies a patient ID to the listing.
 
 Saved setups holds your private submission link. Use it to track review, edit or withdraw. Pending submissions have no public page. The organizer can try one in the reference client before approving. Approval enables $ORIGIN/c/<id>. Featuring an approved connection separately adds it to Change server. Editing and resubmitting disables the link until another approval. Withdrawal removes the listing. Removing a listing does not revoke an OAuth registration at the issuing server.
 
-For agents, GET $ORIGIN/api/connections lists featured entries. GET $ORIGIN/api/connections/<id> reads an approved snapshot. POST to $ORIGIN/api/connections to submit a snapshot like this one, replacing the example values:
+For agents, GET $ORIGIN/api/connections lists featured entries. GET $ORIGIN/api/connections/<id> reads an approved snapshot. Duplicate submissions return HTTP 409. POST to $ORIGIN/api/connections to submit a snapshot like this one, replacing the example values:
 
     {"name":"Example imaging sandbox","iss":"https://example.org/fhir","client":"example-public-client","backend":false,"signed":false,"identity":"shared","alg":"RS384","scope":"launch/patient patient/ImagingStudy.rs"}
 

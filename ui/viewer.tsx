@@ -496,9 +496,12 @@ function Connection() {
           and flow IDs.
         </p>
       )}
-      {step === 2 && !sharedId && (!signed || identity === "shared") && (
-        <Share settings={settings} key={[client, iss, profileId].join()} />
-      )}
+      {step === 2 &&
+        !sharedId &&
+        (!builtIn || override.trim()) &&
+        (!signed || identity === "shared") && (
+          <Share settings={settings} key={[client, iss, profileId].join()} />
+        )}
       {step === 2 ? (
         <div className="row client-target">
           <div>

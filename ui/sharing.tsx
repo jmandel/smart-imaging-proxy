@@ -1,3 +1,4 @@
+import { connectionKey, connectionHash } from "../src/connection-match";
 import { rememberOrganizer } from "./organizer-session";
 import { InventorySearch } from "./inventory";
 import { useState, useEffect } from "react";
@@ -448,6 +449,37 @@ export function Share({ settings: r }: { settings: any }) {
     [sent, show] = useState<any>(),
     [problem, fail] = useState(""),
     [busy, lock] = useState(false);
+  const key = connectionKey(r);
+  const [available, allow] = useState("");
+  useEffect(() => {
+    let generation = 0;
+    async function refresh() {
+      const current = ++generation;
+      try {
+        const { submitted } = await api("/api/connections/match", {
+          hash: await connectionHash(key),
+        });
+        if (current === generation) allow(submitted === false ? key : "");
+      } catch {
+        if (current === generation) allow("");
+      }
+    }
+    void refresh();
+    window.addEventListener("focus", refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      generation++;
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, [key]);
+  if (sent)
+    return (
+      <p role="status">
+        Submitted for review. <a href={manage(sent)}>Track in Saved setups</a>
+      </p>
+    );
+  if (available !== key) return null;
   async function submit() {
     lock(true);
     try {
@@ -489,7 +521,8 @@ export function Share({ settings: r }: { settings: any }) {
       saveLink(item);
       show(item);
     } catch (e: any) {
-      fail(e.message);
+      if (e.status === 409) allow("");
+      else fail(e.message);
     } finally {
       lock(false);
     }
@@ -497,46 +530,33 @@ export function Share({ settings: r }: { settings: any }) {
   return (
     <details className="sharing">
       <summary>Share connection</summary>
-      {sent ? (
-        <p role="status">
-          Pending organizer review.{" "}
-          <a href={manage(sent)}>Track this submission</a> in Saved setups.
+      <p>
+        Submit these settings for organizer approval. After approval, anyone
+        with the link can use this registration. Use only synthetic data and
+        public URLs.
+      </p>
+      {r.backend && (
+        <p>
+          <strong>Backend access requires no user sign-in.</strong>
         </p>
-      ) : (
-        <>
-          <p>
-            Submit these settings for organizer approval. After approval, anyone
-            with the link can use this registration. Use only synthetic data and
-            public URLs.
-          </p>
-          {r.backend && (
-            <p>
-              <strong>Backend access requires no user sign-in.</strong>
-            </p>
-          )}
-          <label>
-            Connection name
-            <input
-              required
-              maxLength={120}
-              value={name}
-              onChange={(e) => rename(e.target.value)}
-            />
-          </label>
-          <Details r={r} />
-          <p>
-            No tokens, private keys or request bodies are shared. The organizer
-            and submitter can see operation names, status codes and flow IDs.
-          </p>
-          <button
-            type="button"
-            disabled={busy || !name.trim()}
-            onClick={submit}
-          >
-            Submit for approval
-          </button>
-        </>
       )}
+      <label>
+        Connection name
+        <input
+          required
+          maxLength={120}
+          value={name}
+          onChange={(e) => rename(e.target.value)}
+        />
+      </label>
+      <Details r={r} />
+      <p>
+        No tokens, private keys or request bodies are shared. The organizer and
+        submitter can see operation names, status codes and flow IDs.
+      </p>
+      <button type="button" disabled={busy || !name.trim()} onClick={submit}>
+        Submit for approval
+      </button>
       {problem && <p role="alert">{problem}</p>}
     </details>
   );

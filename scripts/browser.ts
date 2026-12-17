@@ -324,6 +324,8 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
     "viewer horizontal overflow",
   );
 
+  if (id === "demo")
+    assert.equal(await page.$("#connection details.sharing"), null);
   if (process.env.SNAPSHOTS && id === "demo")
     await page.screenshot({
       path: `/tmp/ref-view-${mode}.png`,

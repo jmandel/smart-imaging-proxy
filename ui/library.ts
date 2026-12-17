@@ -15,7 +15,10 @@ export async function api(
     body: body ? JSON.stringify(body) : undefined,
   });
   const value = await response.json();
-  if (!response.ok) throw Error(value.error || "Could not load this setup.");
+  if (!response.ok)
+    throw Object.assign(Error(value.error || "Could not load this setup."), {
+      status: response.status,
+    });
   return value;
 }
 export type Link = {

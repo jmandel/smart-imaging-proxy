@@ -62,11 +62,53 @@ try {
       document.body.innerText.includes("Share connection"),
     )),
   );
-  const shared = await open("/client?mode=backend");
+  const builtin = await open("/client?mode=backend");
+  await connect(builtin);
+  const hidden = async (page: Page) =>
+    assert.equal(await page.$("#connection details.sharing"), null);
+  await hidden(builtin);
+  const post = async (path: string, body: object) => {
+    const response = await fetch(root + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 201);
+    return response.json();
+  };
+  const { id } = await post("/api/sandboxes", { name: "Test site" });
+  const base = "/s/" + id;
+  const { client_id } = await post(base + "/register", {
+    client_name: "Test client",
+    grant_types: ["client_credentials"],
+    token_endpoint_auth_method: "private_key_jwt",
+    jwks_uri: root + "/client/jwks",
+  });
+  const direct =
+    "/client?" +
+    new URLSearchParams({
+      iss: root + base + "/fhir",
+      mode: "backend",
+      client_id,
+      patient: "sam-example",
+    });
+  const shared = await open(direct);
+  const reconnect = async () => {
+    const page = await open(direct);
+    const match = page.waitForResponse((r) =>
+      r.url().endsWith("/api/connections/match"),
+    );
+    await connect(page);
+    assert.deepEqual(await (await match).json(), { submitted: true });
+    await hidden(page);
+    await page.close();
+  };
   await connect(shared);
   await click(shared, "Share connection");
   await click(shared, "Submit for approval");
-  await shared.waitForSelector('.sharing a[href*="submission"]');
+  await shared.waitForSelector('#connection a[href*="submission"]');
+  await hidden(shared);
+  await reconnect();
   const a = await open("/admin#key=" + admin);
   await click(a, "Connections");
   const popup = new Promise<Page>((resolve) =>
@@ -103,6 +145,11 @@ try {
   assert.equal((await fetch(root + "/c/" + pending.id)).status, 404);
   await a.bringToFront();
   await click(a, "Approve");
+  await a.waitForFunction(() =>
+    document.body.textContent?.includes("Unpublish"),
+  );
+  await reconnect();
+  await a.bringToFront();
 
   await click(a, "Feature");
   await click(a, "Unfeature");
@@ -122,6 +169,7 @@ try {
     () => document.querySelector("input#client")?.getAttribute("value")?.length,
   );
   await connect(visitor);
+  await hidden(visitor);
   await p.bringToFront();
   await click(p, "Edit connection");
   if (!(await p.$eval("#additional", (el) => el.hasAttribute("open"))))
