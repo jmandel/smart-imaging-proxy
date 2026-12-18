@@ -122,15 +122,18 @@ function fixture(study: SyntheticStudy | (typeof art)[number]) {
   };
 }
 const withheldStudy = fixture(chest);
-const [ct, mr, radiograph, followUp] = studies
+const [ct, scout, mr, radiograph, followUp] = studies
   .slice(1)
   .map((s) => fixture(s as SyntheticStudy));
 const artworks = art.map(fixture);
 const variedStudy = fixture(variedSample);
 export type FixtureStudy = ReturnType<typeof fixture>;
+export function orderId(accession: string) {
+  return "order-" + accession.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+}
 export function exportCatalog() {
   return {
-    samReleased: [ct, mr, radiograph, followUp],
+    samReleased: [ct, scout, mr, radiograph, followUp],
     samWithheld: [withheldStudy],
     artReleased: [...artworks, variedStudy],
   };
@@ -144,7 +147,9 @@ function catalog(
   if (art) return varied ? [variedStudy, ...artworks] : artworks;
   if (alternate) return [radiograph, followUp];
   if (!topology) return [ct];
-  return topology === "mixed" ? [ct, mr] : [ct, mr, radiograph, followUp];
+  return topology === "mixed"
+    ? [ct, scout, mr]
+    : [ct, scout, mr, radiograph, followUp];
 }
 export function summary(
   alternate = false,
@@ -459,6 +464,24 @@ async function search(url: URL, c: Config, g: Grant) {
         );
     if (!found) continue;
 
+    const accessionId = identifier[1];
+    const basedOn =
+      !c.archive && accessionId && selected.accession
+        ? [
+            c.patientBase && (anchored(c) || !c.independentPatient)
+              ? {
+                  reference:
+                    patientBase(c) +
+                    "/ServiceRequest/" +
+                    orderId(selected.accession),
+                  identifier: accessionId,
+                }
+              : {
+                  identifier: accessionId,
+                  display: "Order " + selected.accession,
+                },
+          ]
+        : undefined;
     // Response-local references must resolve on this same page even without _include.
     const endpoint = "urn:uuid:" + crypto.randomUUID();
     const study = {
@@ -468,6 +491,7 @@ async function search(url: URL, c: Config, g: Grant) {
       status: "available",
       identifier,
       subject: { reference: patientReference(c, patient) },
+      basedOn,
       description: selected.description,
       ...("context" in selected ? selected.context : undefined),
       started: selected.started,

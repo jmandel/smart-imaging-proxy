@@ -659,7 +659,9 @@ export function start(
       return logResponse(await metadata(c, s, endpoint));
     }
     const isClinical =
-      /^\/fhir\/(Patient|DiagnosticReport|RelatedPerson)(\/|$)/.test(suffix);
+      /^\/fhir\/(Patient|DiagnosticReport|RelatedPerson|ServiceRequest)(\/|$)/.test(
+        suffix,
+      );
     const ris = suffix.startsWith("/ris/");
     if (
       isClinical ||

@@ -209,7 +209,16 @@ export function discoveryChecks(
     ),
   ];
 }
-export function grantChecks(grant: any, response: Response) {
+const normBase = (value: string) => value.replace(/\/+$/, "");
+const validLogicalId = (value: string) =>
+  /^[a-zA-Z0-9.-]{1,64}$/.test(value) && value !== "." && value !== "..";
+
+export function grantChecks(
+  grant: any,
+  response: Response,
+  targets?: { iss: string; imaging: string; patientBase?: string }[],
+  backend = false,
+) {
   const bearer =
     typeof grant?.access_token === "string" &&
     !!grant.access_token.trim() &&
@@ -222,7 +231,7 @@ export function grantChecks(grant: any, response: Response) {
   const json = /^application\/json\b/i.test(
     response.headers.get("content-type") || "",
   );
-  return [
+  const rows: Row[] = [
     row(
       "Authorization",
       "Token response caching",
@@ -254,6 +263,152 @@ export function grantChecks(grant: any, response: Response) {
           : "Expected a positive integer in expires_in.",
     ),
   ];
+
+  const hasDetails = grant?.authorization_details !== undefined;
+  if (targets?.length || hasDetails) {
+    if (backend) {
+      rows.push(
+        row(
+          "Authorization",
+          "Authorization details",
+          "Not applicable",
+          "Backend Services client credentials grants do not use per-endpoint authorization_details.",
+          "Check",
+          "Token exchange",
+        ),
+      );
+    } else {
+      const imagingTargets = targets ?? [];
+      const singleUnified =
+        imagingTargets.length === 1 &&
+        normBase(imagingTargets[0].imaging) === normBase(imagingTargets[0].iss);
+      if (!hasDetails) {
+        rows.push(
+          row(
+            "Authorization",
+            "Authorization details",
+            singleUnified ? "Passed" : "Review",
+            singleUnified
+              ? "Single-endpoint unified server relies on top-level patient context."
+              : "Multi-endpoint interactive grants require authorization_details entries for each imaging endpoint.",
+            singleUnified ? "Check" : "SHALL",
+            "Token exchange",
+          ),
+        );
+      } else if (!Array.isArray(grant.authorization_details)) {
+        rows.push(
+          row(
+            "Authorization",
+            "Authorization details",
+            "Review",
+            "Expected authorization_details to be a JSON array.",
+            "SHALL",
+            "Token exchange",
+          ),
+        );
+      } else {
+        const smartEntries = grant.authorization_details.filter(
+          (entry: any) => entry?.type === "smart_on_fhir",
+        );
+        const issues: string[] = [];
+        if (!smartEntries.length)
+          issues.push(
+            "No smart_on_fhir entries found in authorization_details.",
+          );
+        for (const entry of smartEntries) {
+          if (
+            !Array.isArray(entry.locations) ||
+            !entry.locations.length ||
+            entry.locations.some((loc: unknown) => !secure(loc))
+          ) {
+            issues.push(
+              "Each smart_on_fhir entry needs a nonempty locations array of HTTPS or loopback URLs.",
+            );
+            break;
+          }
+          if (
+            entry.fhirVersions !== undefined &&
+            (!Array.isArray(entry.fhirVersions) ||
+              !entry.fhirVersions.length ||
+              entry.fhirVersions.some(
+                (v: unknown) => typeof v !== "string" || !v.trim(),
+              ))
+          ) {
+            issues.push(
+              "fhirVersions, when present, must be a nonempty array of version strings.",
+            );
+            break;
+          }
+          if (
+            entry.scope !== undefined &&
+            (typeof entry.scope !== "string" || !entry.scope.trim())
+          ) {
+            issues.push(
+              "scope in authorization_details, when present, must be a nonempty string.",
+            );
+            break;
+          }
+        }
+        let validatedEndpoints = 0;
+        for (const target of imagingTargets) {
+          const imaging = normBase(target.imaging);
+          const anchor = normBase(target.patientBase ?? imaging);
+          const anchored = imaging !== anchor;
+          const matches = smartEntries.filter((entry: any) =>
+            list(entry.locations).some(
+              (loc: unknown) =>
+                typeof loc === "string" && normBase(loc) === imaging,
+            ),
+          );
+          if (matches.length > 1) {
+            issues.push(
+              "Conflicting smart_on_fhir entries target the same imaging endpoint.",
+            );
+            break;
+          }
+          if (!matches.length) continue;
+          const binding = matches[0];
+          const patient = binding.patient;
+          const prefix = anchor + "/Patient/";
+          const validAbsolute =
+            typeof patient === "string" &&
+            patient.startsWith(prefix) &&
+            validLogicalId(patient.slice(prefix.length));
+          const validLocal =
+            !anchored && typeof patient === "string" && validLogicalId(patient);
+          if (!validAbsolute && !validLocal) {
+            issues.push(
+              anchored
+                ? "Anchored imaging endpoint requires an absolute patient URL matching patient_reference_base."
+                : "Independent or unified imaging endpoint patient binding does not match its Patient namespace.",
+            );
+            break;
+          }
+          validatedEndpoints++;
+        }
+        if (imagingTargets.length && !validatedEndpoints && !issues.length)
+          issues.push(
+            "No smart_on_fhir entry in authorization_details matched an advertised imaging endpoint.",
+          );
+        rows.push(
+          row(
+            "Authorization",
+            "Authorization details",
+            issues.length ? "Review" : "Passed",
+            issues.length
+              ? issues[0]
+              : `Validated ${smartEntries.length} smart_on_fhir ${smartEntries.length === 1 ? "entry" : "entries"}` +
+                  (validatedEndpoints
+                    ? ` covering ${validatedEndpoints} imaging ${validatedEndpoints === 1 ? "endpoint" : "endpoints"}.`
+                    : "."),
+            "SHALL",
+            "Token exchange",
+          ),
+        );
+      }
+    }
+  }
+  return rows;
 }
 const oid = (value: unknown) =>
   typeof value === "string" &&
@@ -399,18 +554,41 @@ export function fhirChecks(
     nItems = 0,
     nCounts = 0;
   const studyUids = new Set<string>();
+  const normalizedImaging = normBase(imaging);
+  const localNamespace = patientUrl.startsWith(normalizedImaging + "/Patient/");
+  let relativeCount = 0;
+  let absoluteCount = 0;
   for (const [i, s] of matches.entries()) {
     const subject = s.subject?.reference;
-    if (
-      typeof subject !== "string" ||
-      (subject.startsWith("Patient/") ? imaging + "/" + subject : subject) !==
-        patientUrl
-    )
+    if (typeof subject !== "string" || !subject) {
       mark(
         "subject",
         i,
-        "Missing or different subject.reference. Compare with the requested patient and namespace.",
+        "Missing subject.reference. Compare with the requested patient and namespace.",
       );
+    } else if (subject.startsWith("Patient/")) {
+      relativeCount++;
+      if (!localNamespace)
+        mark(
+          "subject",
+          i,
+          "Externally anchored imaging server returned a relative subject.reference instead of an absolute clinical Patient URL.",
+        );
+      else if (normalizedImaging + "/" + subject !== patientUrl)
+        mark(
+          "subject",
+          i,
+          "Relative subject.reference resolves to a different patient on this imaging server.",
+        );
+    } else {
+      absoluteCount++;
+      if (subject !== patientUrl)
+        mark(
+          "subject",
+          i,
+          "Absolute subject.reference differs from the requested patient and namespace.",
+        );
+    }
     if (!statuses.has(s.status))
       mark("status", i, "Missing or unknown ImagingStudy.status.");
     const ids = list(s.identifier).filter(
@@ -527,10 +705,20 @@ export function fhirChecks(
         );
     }
   }
+  const refStyle =
+    relativeCount && absoluteCount
+      ? "relative and absolute references"
+      : relativeCount
+        ? "relative references"
+        : "absolute URLs";
   test(
     "Patient references",
     problems.get("subject"),
-    "Each study refers to the requested patient.",
+    "Each study refers to the requested patient (" +
+      (localNamespace
+        ? "local namespace; " + refStyle
+        : "externally anchored absolute URL") +
+      ").",
     "SHALL",
     !!matches.length,
   );

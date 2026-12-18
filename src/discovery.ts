@@ -21,6 +21,8 @@ export const clinicalScopes = [
   "patient/Patient.rs",
   "patient/DiagnosticReport.r",
   "patient/DiagnosticReport.rs",
+  "patient/ServiceRequest.r",
+  "patient/ServiceRequest.rs",
   "patient/RelatedPerson.r",
 ];
 export const patientScope = "patient/ImagingStudy.rs";

@@ -268,3 +268,123 @@ test("incomplete OperationOutcome is inconclusive for follow-up searches", async
     expect(r.detail).toContain("OperationOutcome");
   }
 });
+
+test("multi-endpoint imaging discovery, independent Patient, and 1:N accession search checks", async () => {
+  const clinical = "https://ehr.example/fhir";
+  const ris = "https://ris.example/fhir";
+  const risTarget = {
+    imaging: ris,
+    patient: "ris-987",
+    uid: "2.25.100",
+    accession: "SYNSAM2024",
+    accessionSystem: "https://imaging.argo.run/accession",
+    groups: [
+      {
+        uid: "2.25.101",
+        address: "https://wado.example/studies/2.25.100",
+        instance: [{ uid: "2.25.102" }],
+      },
+    ],
+  };
+  const plan = planChecks([risTarget], new Map(), new Date(), {
+    iss: clinical,
+    endpoints: [
+      {
+        imaging: ris,
+        patientBase: ris,
+        patient: "ris-987",
+        scope: "patient/ImagingStudy.rs patient/Patient.rs",
+      },
+    ],
+    clinicalPatient: {
+      mrnSystem: "https://imaging.argo.run/mrn",
+      mrn: "SEXAMPLE01",
+      birthDate: "1985-01-01",
+      gender: "other",
+    },
+  }).filter((c) =>
+    [
+      "Imaging discovery",
+      "Independent Patient read",
+      "Independent Patient identifier search",
+      "Accession number search",
+    ].includes(c.title),
+  );
+  expect(plan.map((c) => c.title).sort()).toEqual([
+    "Accession number search",
+    "Imaging discovery",
+    "Independent Patient identifier search",
+    "Independent Patient read",
+  ]);
+  const risPatient = {
+    resourceType: "Patient",
+    id: "ris-987",
+    identifier: [
+      { system: "https://imaging.argo.run/mrn", value: "SEXAMPLE01" },
+    ],
+    birthDate: "1985-01-01",
+    gender: "other",
+  };
+  let rows: CheckFinding[] = [];
+  await runRetrievalChecks(
+    plan,
+    new Map(),
+    async (address) => {
+      if (address.endsWith("/.well-known/smart-configuration"))
+        return Response.json({
+          capabilities: ["smart-imaging-access"],
+          patient_reference_base: ris,
+          associated_endpoints: [{ url: clinical }],
+        });
+      if (address === ris + "/Patient/ris-987")
+        return Response.json(risPatient);
+      if (address.startsWith(ris + "/Patient?"))
+        return Response.json({
+          resourceType: "Bundle",
+          type: "searchset",
+          total: 1,
+          entry: [{ resource: risPatient }],
+        });
+      // 1:N shared accession returns 2 studies sharing SYNSAM2024
+      return Response.json({
+        resourceType: "Bundle",
+        type: "searchset",
+        total: 2,
+        entry: [
+          {
+            resource: {
+              resourceType: "ImagingStudy",
+              subject: { reference: "Patient/ris-987" },
+              identifier: [
+                { system: "urn:dicom:uid", value: "urn:oid:2.25.100" },
+                {
+                  system: "https://imaging.argo.run/accession",
+                  value: "SYNSAM2024",
+                },
+              ],
+            },
+          },
+          {
+            resource: {
+              resourceType: "ImagingStudy",
+              subject: { reference: ris + "/Patient/ris-987" },
+              identifier: [
+                { system: "urn:dicom:uid", value: "urn:oid:2.25.200" },
+                {
+                  system: "https://imaging.argo.run/accession",
+                  value: "SYNSAM2024",
+                },
+              ],
+            },
+          },
+        ],
+      });
+    },
+    (r) => (rows = r),
+  );
+  expect(rows).toHaveLength(4);
+  for (const r of rows) expect(r.review).toBeFalsy();
+  expect(
+    rows.find((r) => r.title === "Accession number search")?.detail,
+  ).toContain("2 matching studies sharing");
+});

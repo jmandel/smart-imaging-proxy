@@ -220,3 +220,144 @@ test("inventory coverage respects limited grants, estimates and incomplete pages
   expect(check({ continuation: "cycle" })).toBe("Review");
   expect(check({ repeated: true })).toBe("Review");
 });
+
+test("grantChecks validates multi-endpoint authorization_details and fhirChecks distinguishes anchored vs local subject references", () => {
+  const clinical = "https://ehr.example/fhir";
+  const anchoredImaging = "https://pacs.example/fhir";
+  const independentImaging = "https://ris.example/fhir";
+  const targets = [
+    { iss: clinical, imaging: anchoredImaging, patientBase: clinical },
+    {
+      iss: clinical,
+      imaging: independentImaging,
+      patientBase: independentImaging,
+    },
+  ];
+  const response = Response.json(
+    {},
+    { headers: { "Cache-Control": "no-store" } },
+  );
+  const okGrant = {
+    access_token: "tok",
+    token_type: "Bearer",
+    expires_in: 300,
+    authorization_details: [
+      {
+        type: "smart_on_fhir",
+        locations: [anchoredImaging],
+        fhirVersions: ["4.0.1"],
+        patient: clinical + "/Patient/sam-example",
+        scope: "patient/ImagingStudy.rs",
+      },
+      {
+        type: "smart_on_fhir",
+        locations: [independentImaging],
+        fhirVersions: ["4.0.1"],
+        patient: "ris-987",
+        scope: "patient/ImagingStudy.rs patient/Patient.rs",
+      },
+    ],
+  };
+  const okRows = grantChecks(okGrant, response, targets, false);
+  expect(okRows.find((r) => r.title === "Authorization details")?.result).toBe(
+    "Passed",
+  );
+  expect(JSON.stringify(okRows)).not.toMatch(
+    /sam-example|ris-987|pacs\.example/,
+  );
+
+  // Anchored endpoint given bare logical ID instead of absolute clinical URL -> Review
+  const badAnchored = grantChecks(
+    {
+      ...okGrant,
+      authorization_details: [
+        { ...okGrant.authorization_details[0], patient: "sam-example" },
+      ],
+    },
+    response,
+    [targets[0]],
+    false,
+  );
+  expect(
+    badAnchored.find((r) => r.title === "Authorization details")?.result,
+  ).toBe("Review");
+
+  // Backend grant -> Not applicable
+  const svcRows = grantChecks(
+    { access_token: "tok", token_type: "Bearer", expires_in: 300 },
+    response,
+    targets,
+    true,
+  );
+  expect(svcRows.find((r) => r.title === "Authorization details")?.result).toBe(
+    "Not applicable",
+  );
+
+  // fhirChecks: relative subject.reference is valid on local/independent server, flagged on externally anchored server
+  const baseStudy = {
+    resourceType: "ImagingStudy",
+    status: "available",
+    modality: [{ code: "CT" }],
+    identifier: [{ system: "urn:dicom:uid", value: "urn:oid:1.2.3" }],
+    subject: { reference: "Patient/ris-987" },
+  };
+  const localRel = fhirChecks(
+    {
+      resourceType: "Bundle",
+      type: "searchset",
+      entry: [{ resource: baseStudy }],
+    },
+    "application/fhir+json",
+    independentImaging + "/Patient/ris-987",
+    1,
+    1,
+    independentImaging,
+  );
+  expect(localRel.find((r) => r.title === "Patient references")?.result).toBe(
+    "Passed",
+  );
+  const localAbs = fhirChecks(
+    {
+      resourceType: "Bundle",
+      type: "searchset",
+      entry: [
+        {
+          resource: {
+            ...baseStudy,
+            subject: { reference: independentImaging + "/Patient/ris-987" },
+          },
+        },
+      ],
+    },
+    "application/fhir+json",
+    independentImaging + "/Patient/ris-987",
+    1,
+    1,
+    independentImaging,
+  );
+  expect(localAbs.find((r) => r.title === "Patient references")?.result).toBe(
+    "Passed",
+  );
+  const anchoredRel = fhirChecks(
+    {
+      resourceType: "Bundle",
+      type: "searchset",
+      entry: [
+        {
+          resource: {
+            ...baseStudy,
+            subject: { reference: "Patient/sam-example" },
+          },
+        },
+      ],
+    },
+    "application/fhir+json",
+    clinical + "/Patient/sam-example",
+    1,
+    1,
+    anchoredImaging,
+  );
+  const anchoredRow = anchoredRel.find((r) => r.title === "Patient references");
+  expect(anchoredRow?.result).toBe("Review");
+  expect(anchoredRow?.detail).toContain("relative subject.reference");
+});

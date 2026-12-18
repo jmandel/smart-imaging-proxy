@@ -73,6 +73,37 @@
     }
   },
   {
+    "id": "syn-sam-chest-scout-2024",
+    "site": "Lakeside Imaging",
+    "synthetic": true,
+    "patient": {
+      "id": "sam-example",
+      "mrn": "SEXAMPLE01",
+      "dicomName": "Example^Sam",
+      "birthDate": "1985-01-01",
+      "sex": "O"
+    },
+    "accession": "SYNSAM2024",
+    "studyDate": "2024-09-02",
+    "studyTime": "14:00:00",
+    "description": "SYNTHETIC: Chest X-ray, PA scout",
+    "series": [
+      {
+        "number": 1,
+        "modality": "CR",
+        "sopClass": "1.2.840.10008.5.1.4.1.1.1",
+        "description": "SYNTHETIC: Chest PA scout",
+        "bodyPart": "CHEST",
+        "instances": 1
+      }
+    ],
+    "report": {
+      "reason": "Persistent cough.",
+      "findings": "Pre-CT PA chest radiograph acquired under the same order (SYNSAM2024) as the same-day chest CT. Mild right upper lung opacity corresponding to the CT nodule.",
+      "impression": "Right upper lung opacity; correlate with same-day chest CT (SYNSAM2024)."
+    }
+  },
+  {
     "id": "syn-sam-mr-brain-2025-v2",
     "site": "Lakeside Imaging",
     "synthetic": true,

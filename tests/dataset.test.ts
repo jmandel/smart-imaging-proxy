@@ -494,6 +494,9 @@ test("dataset export package and /dataset server routes match 100% between FHIR 
   expect(independentSam.birthDate).toBe(clinicalSam.birthDate);
   expect(independentSam.gender).toBe(clinicalSam.gender);
 
+  const orders = clinicalBundle.entry
+    .map((e: any) => e.resource)
+    .filter((r: any) => r.resourceType === "ServiceRequest");
   const reports = clinicalBundle.entry
     .map((e: any) => e.resource)
     .filter((r: any) => r.resourceType === "DiagnosticReport");
@@ -504,9 +507,22 @@ test("dataset export package and /dataset server routes match 100% between FHIR 
     .map((e: any) => e.resource)
     .filter((r: any) => r.resourceType === "ImagingStudy");
 
-  expect(reports).toHaveLength(4);
-  expect(anchoredStudies).toHaveLength(4);
-  expect(independentStudies).toHaveLength(4);
+  expect(orders).toHaveLength(4);
+  expect(reports).toHaveLength(5);
+  expect(anchoredStudies).toHaveLength(5);
+  expect(independentStudies).toHaveLength(5);
+
+  // Two released studies share accession SYNSAM2024 and reference the same ServiceRequest
+  const sharedStudies = anchoredStudies.filter(
+    (s: any) => s.identifier[1]?.value === "SYNSAM2024",
+  );
+  expect(sharedStudies).toHaveLength(2);
+  for (const s of sharedStudies) {
+    expect(s.basedOn[0].reference).toBe("ServiceRequest/order-synsam2024");
+  }
+  expect(orders.filter((o: any) => o.id === "order-synsam2024")).toHaveLength(
+    1,
+  );
 
   // Withheld study must NEVER appear in FHIR bundles, only in sam-example-withheld/
   const withheld = pkg.manifest.studies.find((s) => !s.released)!;
@@ -527,7 +543,9 @@ test("dataset export package and /dataset server routes match 100% between FHIR 
   for (const study of pkg.manifest.studies) {
     const fhirStudy = anchoredStudies.find((s: any) => s.id === study.id);
     const fhirReport = reports.find(
-      (r: any) => r.identifier[0].value === study.accession,
+      (r: any) =>
+        r.imagingStudy[0].identifier.value ===
+        "urn:oid:" + study.studyInstanceUid,
     );
     if (study.released) {
       expect(fhirStudy).toBeTruthy();
@@ -537,6 +555,7 @@ test("dataset export package and /dataset server routes match 100% between FHIR 
       );
       expect(fhirStudy.identifier[1].value).toBe(study.accession);
       expect(fhirStudy.identifier[1].system).toBe(ACCESSION_SYSTEM);
+      expect(fhirReport.identifier[0].value).toBe(study.accession);
       expect(fhirReport.imagingStudy[0].identifier.value).toBe(
         "urn:oid:" + study.studyInstanceUid,
       );
@@ -571,4 +590,90 @@ test("dataset export package and /dataset server routes match 100% between FHIR 
       }
     }
   }
+});
+
+test("ServiceRequest endpoint and 1:N shared-accession ImagingStudy search work end to end", async () => {
+  const base = local() + "/s/demo";
+  const grant = await login(
+    base,
+    "sam-example",
+    "launch/patient patient/ImagingStudy.rs patient/ServiceRequest.rs patient/DiagnosticReport.rs",
+  );
+  const headers = { Authorization: "Bearer " + grant.access_token };
+
+  // Clinical ServiceRequest search returns 4 deduplicated orders
+  const ordersRes = await fetch(
+    base + "/fhir/ServiceRequest?patient=sam-example",
+    { headers },
+  );
+  expect(ordersRes.status).toBe(200);
+  const ordersBundle = (await ordersRes.json()) as any;
+  expect(ordersBundle.total).toBe(4);
+  const order = await (
+    await fetch(base + "/fhir/ServiceRequest/order-synsam2024", { headers })
+  ).json();
+  expect(order.resourceType).toBe("ServiceRequest");
+  expect(order.identifier[0]).toMatchObject({
+    system: ACCESSION_SYSTEM,
+    value: "SYNSAM2024",
+  });
+
+  // Search ServiceRequest by accession identifier
+  const byAcc = await (
+    await fetch(
+      base +
+        "/fhir/ServiceRequest?" +
+        new URLSearchParams({
+          patient: "sam-example",
+          identifier: ACCESSION_SYSTEM + "|SYNSAM2024",
+        }),
+      { headers },
+    )
+  ).json();
+  expect(byAcc.total).toBe(1);
+  expect(byAcc.entry[0].resource.id).toBe("order-synsam2024");
+
+  // Search ImagingStudy by shared accession SYNSAM2024 returns BOTH studies (CT + PA scout)
+  const studiesByAcc = await (
+    await fetch(
+      base +
+        "/imaging/fhir/ImagingStudy?" +
+        new URLSearchParams({
+          patient: base + "/fhir/Patient/sam-example",
+          identifier: ACCESSION_SYSTEM + "|SYNSAM2024",
+          _include: "ImagingStudy:endpoint",
+        }),
+      { headers },
+    )
+  ).json();
+  expect(studiesByAcc.total).toBe(2);
+  const studyIds = studiesByAcc.entry
+    .filter((e: any) => e.resource.resourceType === "ImagingStudy")
+    .map((e: any) => e.resource.id)
+    .sort();
+  expect(studyIds).toEqual([
+    "syn-sam-chest-scout-2024",
+    "syn-sam-ct-chest-2024",
+  ]);
+  for (const e of studiesByAcc.entry.filter(
+    (x: any) => x.resource.resourceType === "ImagingStudy",
+  )) {
+    expect(e.resource.basedOn[0].reference).toBe(
+      base + "/fhir/ServiceRequest/order-synsam2024",
+    );
+  }
+
+  // Without patient/ServiceRequest scope, ServiceRequest is refused (403)
+  const limited = await login(
+    base,
+    "sam-example",
+    "launch/patient patient/ImagingStudy.rs",
+  );
+  expect(
+    (
+      await fetch(base + "/fhir/ServiceRequest?patient=sam-example", {
+        headers: { Authorization: "Bearer " + limited.access_token },
+      })
+    ).status,
+  ).toBe(403);
 });

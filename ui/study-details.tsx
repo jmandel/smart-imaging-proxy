@@ -190,7 +190,9 @@ export function StudyDetails({
     Interpreter: refs(r.interpreter),
     Order: refs(r.basedOn),
   };
-  const hasTags = useViewer((s) => !!s.parts[s.frame]?.header);
+  const hasTags = useViewer(
+    (s) => s.loadedStudy === s.study && !!s.parts[s.frame]?.header,
+  );
   const [active, choose] = useState("");
   const tabs = [
     { id: "source", label: "FHIR ImagingStudy" },

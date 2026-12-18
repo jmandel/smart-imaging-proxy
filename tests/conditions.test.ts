@@ -115,7 +115,7 @@ test("search conditions isolate clients, respect authorization and reset", async
   expect(failed.status).toBe(503);
   expect(marker(failed)).toBe("search.503");
   expect(failed.headers.get("Retry-After")).toBe("3");
-  expect((await (await a.get()).json()).total).toBe(4);
+  expect((await (await a.get()).json()).total).toBe(5);
   await a.set({ search: { effect: "empty" } });
   for (let i = 0; i < 2; i++) {
     const result = await a.get();
@@ -123,7 +123,7 @@ test("search conditions isolate clients, respect authorization and reset", async
     expect(await result.json()).toMatchObject({ total: 0, entry: [] });
   }
   await a.set();
-  expect((await (await a.get()).json()).total).toBe(4);
+  expect((await (await a.get()).json()).total).toBe(5);
 });
 
 test("one-shot paging keeps matching studies paired with their Endpoint and binds filters and grant", async () => {
@@ -304,7 +304,7 @@ test("text report only covers the requesting registration and chosen grant", asy
   await a.get();
   const { grantId, report } = await a.report("report=normal");
   expect(grantId).toBeTruthy();
-  expect(report).toContain("4 matching studies");
+  expect(report).toContain("5 matching studies");
   expect(report).not.toContain("sam-example");
   expect(
     (await b.report("report=normal&grantId=" + grantId)).grantId,
@@ -324,11 +324,11 @@ test("ordinary _count pages keep Endpoint includes, totals, filters and access",
       expect(response.status).toBe(200);
       expect(marker(response)).toBeNull();
       const bundle = await response.json();
-      expect(bundle.total).toBe(4);
+      expect(bundle.total).toBe(5);
       const matches = bundle.entry.filter(
         (e: any) => e.search.mode === "match",
       );
-      expect(matches).toHaveLength(Math.min(count, 4 - ids.size));
+      expect(matches).toHaveLength(Math.min(count, 5 - ids.size));
       expect(bundle.entry).toHaveLength(2 * matches.length);
       for (const { resource } of matches) {
         expect(ids.has(resource.id)).toBe(false);
@@ -348,11 +348,11 @@ test("ordinary _count pages keep Endpoint includes, totals, filters and access",
       }
       pages++;
     } while (url && pages < 6);
-    expect(ids.size).toBe(4);
-    expect(pages).toBe(Math.ceil(4 / count));
+    expect(ids.size).toBe(5);
+    expect(pages).toBe(Math.ceil(5 / count));
   }
   expect(await (await a.get(search + "&_count=0")).json()).toMatchObject({
-    total: 4,
+    total: 5,
     entry: [],
   });
   for (const suffix of ["-1", "abc", "1&_count=1"])
@@ -398,7 +398,7 @@ test("incomplete searches are explicit and unlisted instances are confined to on
     },
   });
   expect((await a.get(path(partial))).status).toBe(200);
-  expect((await (await a.get()).json()).total).toBe(4);
+  expect((await (await a.get()).json()).total).toBe(5);
   await a.set({ search: { effect: "unlisted", times: 1 } });
   const response = await a.get();
   expect(marker(response)).toBe("search.unlisted");

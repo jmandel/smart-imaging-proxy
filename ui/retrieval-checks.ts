@@ -252,7 +252,11 @@ export function compareInventory(
 }
 
 const maxBytes = 128 * 1024 * 1024;
-export async function read(response: Response, limit = maxBytes) {
+export async function read(
+  response: Response,
+  limit = maxBytes,
+  onProgress?: (size: number) => void,
+) {
   const reader = response.body?.getReader();
   if (!reader) return new Uint8Array();
   const chunks: Uint8Array[] = [];
@@ -266,6 +270,7 @@ export async function read(response: Response, limit = maxBytes) {
       return;
     }
     chunks.push(value);
+    onProgress?.(size);
   }
   const bytes = new Uint8Array(size);
   let offset = 0;
@@ -278,6 +283,7 @@ export async function read(response: Response, limit = maxBytes) {
 type Inspect = (bytes: Uint8Array<ArrayBuffer>, type: string) => Outcome;
 type Check = {
   title: string;
+  area?: "Discovery" | "FHIR" | "DICOMweb";
   recommended?: boolean;
   address?: string;
   accept?: string;
@@ -296,12 +302,36 @@ export type Evidence = Outcome & { requestId?: string; status: number };
 export type Target = {
   lastUpdated?: string;
   accession?: string;
+  accessionSystem?: string;
   started?: string;
   imaging: string;
   patient: string;
   uid?: string;
   root?: string;
   groups: (Group & { address?: string })[];
+};
+export type CheckContext = {
+  iss?: string;
+  clinicalDiscovery?: {
+    patient_reference_base?: string;
+    associated_endpoints?: {
+      url?: string;
+      patient_reference_base?: string;
+      capabilities?: string[];
+    }[];
+  };
+  endpoints?: {
+    imaging: string;
+    patientBase?: string;
+    patient: string;
+    scope?: string;
+  }[];
+  clinicalPatient?: {
+    mrnSystem?: string;
+    mrn?: string;
+    birthDate?: string;
+    gender?: string;
+  };
 };
 const dicom = anySyntax;
 const json = "application/fhir+json";
@@ -350,6 +380,82 @@ const lookup =
       );
     return { detail: "The first page returned only the selected study." };
   };
+const accessionLookup =
+  (
+    uid: string,
+    accession: string,
+    accessionSystem: string | undefined,
+    patient: string,
+    base: string,
+  ): Inspect =>
+  (bytes) => {
+    const results = searchResult(bytes);
+    if (!results.length)
+      return review(
+        "Accession number search returned no studies. Check identifier filtering for accession numbers.",
+      );
+    const hasExpectedUid = results.some((r) =>
+      r.identifier?.some(
+        (i) => i.system === "urn:dicom:uid" && i.value === "urn:oid:" + uid,
+      ),
+    );
+    if (!hasExpectedUid)
+      return review(
+        "Accession number search omitted the sampled study on the first page.",
+      );
+    for (const r of results) {
+      if (!samePatient(r, patient, base))
+        return review(
+          "Accession number search returned a study for a different patient.",
+        );
+      const matchesAcc = r.identifier?.some(
+        (i) =>
+          i.value === accession &&
+          (!accessionSystem || !i.system || i.system === accessionSystem),
+      );
+      if (!matchesAcc)
+        return review(
+          "Accession number search returned a study without the queried accession identifier.",
+        );
+    }
+    return {
+      detail:
+        results.length === 1
+          ? "First page returned 1 matching study for the queried accession number."
+          : "First page returned " +
+            results.length +
+            " matching studies sharing the queried accession number.",
+    };
+  };
+const normUrl = (value: string) => value.replace(/\/+$/, "");
+function hasPatientScope(scope: string | undefined, action: "r" | "s") {
+  return (scope || "").split(/\s+/).some((token) => {
+    const m = /^(patient|system)\/(?:Patient|\*)\.(read|c?r?u?d?s?)$/.exec(
+      token,
+    );
+    return !!m && (m[2] === "read" || m[2].includes(action));
+  });
+}
+function comparePatientDemographics(
+  patient: any,
+  clinical?: CheckContext["clinicalPatient"],
+) {
+  const diffs: string[] = [];
+  if (clinical?.birthDate && patient?.birthDate !== clinical.birthDate)
+    diffs.push("birthDate");
+  if (clinical?.gender && patient?.gender !== clinical.gender)
+    diffs.push("gender");
+  if (clinical?.mrn) {
+    const ids = Array.isArray(patient?.identifier) ? patient.identifier : [];
+    const matched = ids.some(
+      (i: any) =>
+        i?.value === clinical.mrn &&
+        (!clinical.mrnSystem || !i?.system || i.system === clinical.mrnSystem),
+    );
+    if (!matched) diffs.push("MRN identifier");
+  }
+  return diffs;
+}
 const metadata =
   (uid: string, groups: Group[]): Inspect =>
   (bytes, type) => {
@@ -438,6 +544,7 @@ export function planChecks(
   targets: Target[],
   known: Map<string, Evidence>,
   now = new Date(),
+  context?: CheckContext,
 ) {
   const choices = new Map<string, { score: number; check: Check }>();
   function offer(key: string, check: Check, weight = 1) {
@@ -554,6 +661,28 @@ export function planChecks(
         imaging,
       ),
     });
+    const accession = targets[i].accession;
+    const accessionSystem = targets[i].accessionSystem;
+    if (accession) {
+      const token = accessionSystem
+        ? accessionSystem + "|" + accession
+        : accession;
+      offer(scope + "accession", {
+        title: "Accession number search",
+        area: "FHIR",
+        recommended: true,
+        sample,
+        address: search({ identifier: token }),
+        accept: json,
+        inspect: accessionLookup(
+          uid,
+          accession,
+          accessionSystem,
+          patient.includes("/") ? patient : imaging + "/Patient/" + patient,
+          imaging,
+        ),
+      });
+    }
     // Keep the authorized namespace. Relative references are only equivalent
     // when the Patient belongs to this imaging FHIR base.
     if (!choices.has(scope + "bare")) {
@@ -700,6 +829,162 @@ export function planChecks(
             accept: "image/jpeg, image/png",
             inspect: rendered,
           },
+        });
+      }
+    }
+  }
+  if (context?.iss && context.endpoints?.length) {
+    const clinicalBase = normUrl(context.iss);
+    const seenEndpoints = new Set<string>();
+    const multiServer = context.endpoints.length > 1;
+    for (const [idx, ep] of context.endpoints.entries()) {
+      const imagingBase = normUrl(ep.imaging);
+      if (seenEndpoints.has(imagingBase)) continue;
+      seenEndpoints.add(imagingBase);
+      const serverLabel = multiServer ? "Server " + (idx + 1) : undefined;
+      const expectedAnchor = normUrl(ep.patientBase ?? imagingBase);
+      if (imagingBase !== clinicalBase) {
+        offer("imaging-discovery:" + imagingBase, {
+          title: "Imaging discovery",
+          area: "Discovery",
+          recommended: true,
+          sample: serverLabel,
+          address: imagingBase + "/.well-known/smart-configuration",
+          accept: "application/json",
+          inspect: (bytes) => {
+            const doc = JSON.parse(new TextDecoder().decode(bytes));
+            const caps = Array.isArray(doc?.capabilities)
+              ? doc.capabilities
+              : [];
+            if (!caps.includes("smart-imaging-access"))
+              return review(
+                "Imaging SMART configuration omits smart-imaging-access capability.",
+              );
+            const advertisedAnchor = normUrl(
+              doc?.patient_reference_base ?? imagingBase,
+            );
+            if (advertisedAnchor !== expectedAnchor)
+              return review(
+                "Imaging patient_reference_base disagrees with clinical SMART discovery.",
+              );
+            const peers = Array.isArray(doc?.associated_endpoints)
+              ? doc.associated_endpoints
+              : [];
+            const linksClinical = peers.some(
+              (p: any) =>
+                typeof p?.url === "string" && normUrl(p.url) === clinicalBase,
+            );
+            if (!linksClinical)
+              return review(
+                "Imaging associated_endpoints does not list the clinical FHIR base.",
+              );
+            return {
+              detail:
+                "Imaging SMART configuration agrees with clinical discovery on capabilities, patient_reference_base and associated endpoints.",
+            };
+          },
+        });
+      }
+      if (imagingBase !== clinicalBase && expectedAnchor === imagingBase) {
+        const localId = ep.patient.startsWith(imagingBase + "/Patient/")
+          ? ep.patient.slice(imagingBase.length + 9)
+          : ep.patient;
+        const canRead = hasPatientScope(ep.scope, "r");
+        const canSearch = hasPatientScope(ep.scope, "s");
+        offer("independent-patient-read:" + imagingBase, {
+          title: "Independent Patient read",
+          area: "FHIR",
+          recommended: true,
+          sample: serverLabel,
+          ...(canRead
+            ? {
+                address:
+                  imagingBase + "/Patient/" + encodeURIComponent(localId),
+                accept: json,
+                inspect: (bytes) => {
+                  const res = JSON.parse(new TextDecoder().decode(bytes));
+                  if (res?.resourceType !== "Patient" || res?.id !== localId)
+                    return review(
+                      "Expected the independent Patient resource matching the authorized local ID.",
+                    );
+                  const diffs = comparePatientDemographics(
+                    res,
+                    context.clinicalPatient,
+                  );
+                  if (diffs.length)
+                    return review(
+                      "Independent Patient differs from clinical Patient on: " +
+                        diffs.join(", ") +
+                        ".",
+                    );
+                  return {
+                    detail: context.clinicalPatient
+                      ? "Independent Patient read succeeded and matched clinical MRN, birthDate and gender."
+                      : "Independent Patient read returned a valid Patient resource for the local ID.",
+                  };
+                },
+              }
+            : {
+                skip: "Patient read scope was not granted for this independent imaging endpoint.",
+              }),
+        });
+        const mrn = context.clinicalPatient?.mrn;
+        const mrnSystem = context.clinicalPatient?.mrnSystem;
+        const mrnQuery = mrn
+          ? mrnSystem
+            ? mrnSystem + "|" + mrn
+            : mrn
+          : undefined;
+        offer("independent-patient-search:" + imagingBase, {
+          title: "Independent Patient identifier search",
+          area: "FHIR",
+          recommended: true,
+          sample: serverLabel,
+          ...(canSearch && mrnQuery
+            ? {
+                address:
+                  imagingBase +
+                  "/Patient?" +
+                  new URLSearchParams({ identifier: mrnQuery }),
+                accept: json,
+                inspect: (bytes) => {
+                  const bundle = JSON.parse(new TextDecoder().decode(bytes));
+                  if (
+                    bundle?.resourceType !== "Bundle" ||
+                    bundle?.type !== "searchset"
+                  )
+                    return review(
+                      "Expected a FHIR searchset Bundle from Patient?identifier= search.",
+                    );
+                  const patients = (bundle.entry ?? [])
+                    .map((e: any) => e?.resource)
+                    .filter((r: any) => r?.resourceType === "Patient");
+                  const match = patients.find((p: any) => p.id === localId);
+                  if (!match)
+                    return review(
+                      "Patient?identifier= search did not return the authorized local Patient.",
+                    );
+                  const diffs = comparePatientDemographics(
+                    match,
+                    context.clinicalPatient,
+                  );
+                  if (diffs.length)
+                    return review(
+                      "Matched independent Patient differs from clinical Patient on: " +
+                        diffs.join(", ") +
+                        ".",
+                    );
+                  return {
+                    detail:
+                      "Patient?identifier= resolved the authorized independent Patient with matching MRN, birthDate and gender.",
+                  };
+                },
+              }
+            : {
+                skip: !canSearch
+                  ? "Patient search scope (patient/Patient.rs or system/Patient.rs) was not granted for this independent imaging endpoint."
+                  : "Clinical Patient MRN was not available to run Patient?identifier= search.",
+              }),
         });
       }
     }

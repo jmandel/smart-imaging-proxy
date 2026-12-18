@@ -1,6 +1,6 @@
 # Test a server with the reference client
 
-Open $ORIGIN/client with the default clinical FHIR base, select Public app and choose Connect. Select sam-example. Expect four studies. Preview the chest CT and try a different series or instance. Select the brain MRI and chest X-ray from the study list. An optional robin-example grant returns an authorized empty list. The built-in viewer ID is shared and has no private developer console.
+Open $ORIGIN/client with the default clinical FHIR base, select Public app and choose Connect. Select sam-example. Expect five studies. Preview the chest CT and try a different series or instance. Select the brain MRI and chest X-ray from the study list. An optional robin-example grant returns an authorized empty list. The built-in viewer ID is shared and has no private developer console.
 
 Change server opens the reference sandbox, saved connections and a field for a new clinical FHIR base. Enter the base and choose Continue to client setup, or open $ORIGIN/client?iss=<URL-encoded-clinical-FHIR-base>. Choose Public app, Confidential app or Backend Services. Under Registration details check the scopes, registration metadata and algorithm.
 

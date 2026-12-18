@@ -52,11 +52,15 @@ export function StudyPicker({
   studies,
   index,
   busy,
+  loading,
+  ready,
   onSelect,
 }: {
   studies: Result[];
   index: number;
   busy: boolean;
+  loading: boolean;
+  ready: boolean;
   onSelect: (index: number) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -158,7 +162,14 @@ export function StudyPicker({
           >
             <StudyLabel result={result} index={i} multiple={multiple} />
             <span className="study-tick" aria-hidden="true">
-              {i === index ? "✓" : ""}
+              {i === index &&
+                (loading ? (
+                  <span className="retrieval-spinner" />
+                ) : ready ? (
+                  "✓"
+                ) : (
+                  ""
+                ))}
             </span>
           </button>
         ))}

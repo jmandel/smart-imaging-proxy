@@ -4,7 +4,7 @@
 
 ## Start here
 
-- [Try the reference client]($ORIGIN/client). Choose Connect, then sam-example. Expect four studies. Use the request inspector to see discovery, token exchange, FHIR search and DICOMweb retrieval.
+- [Try the reference client]($ORIGIN/client). Choose Connect, then sam-example. Expect five studies. Use the request inspector to see discovery, token exchange, FHIR search and DICOMweb retrieval.
 - [Connect your app]($ORIGIN/guides/client.txt). Use dynamic registration for public, confidential or backend clients, choose a sample account for user authorization, obtain a token, find studies and retrieve a DICOM file. Confidential apps and Backend Services can supply public keys inline (jwks) or by HTTPS URL (jwks_uri).
 - [Test a complete server]($ORIGIN/guides/browser.txt). Configure the reference client with your clinical FHIR base, callback and public keys. Use the [shared test JWKS]($ORIGIN/client/jwks) for shareable connections or a private dedicated client for key rotation. See the guide for organizer review and [featured connections]($ORIGIN/api/connections).
 - [Supply part of a sandbox]($ORIGIN/guides/services.txt). Connect an issuer, clinical FHIR server, imaging FHIR server or archive. Get and check the configuration to publish.
@@ -28,7 +28,7 @@ Read [imaging-check.mjs]($ORIGIN/examples/imaging-check.mjs) as API documentatio
     curl -fsS $ORIGIN/examples/imaging-check.mjs -o imaging-check.mjs
     node imaging-check.mjs --base $ORIGIN/s/demo --mode patient
 
-Expect ok=true and studies=4. [More modes and expected results]($ORIGIN/guides/checks.txt).
+Expect ok=true and studies=5. [More modes and expected results]($ORIGIN/guides/checks.txt).
 
 ## Examples and reference
 

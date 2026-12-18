@@ -1,7 +1,7 @@
 import { checkConnections, checkDynamic } from "./connections";
 import { checkTheme } from "./theme";
 import { checkConsole } from "./console";
-import puppeteer, { type Page } from "puppeteer-core";
+import puppeteer, { type Page, type HTTPRequest } from "puppeteer-core";
 import assert from "node:assert/strict";
 import { start } from "../src/server";
 
@@ -131,7 +131,7 @@ async function verifyCheckLinks(page: Page, selector: string) {
   await page.click(toggle);
   await page.waitForSelector(".check-explanation");
 }
-async function checkReport(page: Page, total: number) {
+async function checkReport(page: Page, total: number, scenario = "") {
   const panel = ".workflow-checks";
   assert.equal(await page.$(panel + "[open]"), null);
   const before = await page.$$(".call");
@@ -153,7 +153,32 @@ async function checkReport(page: Page, total: number) {
     (e) => (e as HTMLElement).innerText,
   );
   await verifyCheckLinks(page, ".report-section tbody tr");
-  if (total === 5)
+  if (scenario === "independent") {
+    const passed = await page.$$eval(
+      '.report-section tr[data-result="Passed"]',
+      (rows) =>
+        rows
+          .filter((row) => row.checkVisibility())
+          .map((row) => row.textContent!),
+    );
+    for (const title of [
+      "Authorization details",
+      "Imaging discovery",
+      "Accession number search",
+      "Independent Patient read",
+      "Independent Patient identifier search",
+    ])
+      assert.ok(
+        passed.some(
+          (row) =>
+            row.startsWith(title) &&
+            (title !== "Authorization details" ||
+              row.includes("authorization_details")),
+        ),
+        title,
+      );
+  }
+  if (scenario === "varied")
     for (const title of [
       "Multiframe pixel data",
       "Report accession",
@@ -219,7 +244,8 @@ async function checkReport(page: Page, total: number) {
   assert.ok(report.includes("Decoded pixels match"), report);
   assert.ok(report.includes("The frame bytes match"), report);
   assert.ok(report.includes("response-local references resolve"), report);
-  if (total === 4) assert.ok(report.includes("distinct studies"), report);
+  if (total > 1 && scenario !== "varied")
+    assert.ok(report.includes("distinct studies"), report);
   assert.ok(report.includes(total + " released stud"));
   assert.equal(
     await page.$(
@@ -272,7 +298,202 @@ async function chooseStudy(page: Page, index: number) {
     await page.click("#study");
   await page.click("#study-list button:nth-child(" + (index + 1) + ")");
 }
-async function stableRetrieval(page: Page, action: () => Promise<unknown>) {
+async function checkSlowSwitch(page: Page) {
+  await page.setRequestInterception(true);
+  let requests = 0;
+  let cancelled = false;
+  const intercept = async (request: HTTPRequest) => {
+    if (
+      request.url().includes("/studies/") &&
+      ([1, 12, 13].includes(++requests) ||
+        !request.url().includes("/instances/"))
+    ) {
+      await Bun.sleep(1400);
+    }
+    if (!request.isInterceptResolutionHandled()) await request.continue();
+  };
+  const failed = (request: HTTPRequest) => {
+    if (
+      request.url().includes("/studies/") &&
+      request.failure()?.errorText.includes("ABORTED")
+    )
+      cancelled = true;
+  };
+  page.on("request", intercept);
+  page.on("requestfailed", failed);
+  const first = await page.$eval("canvas#image", (el) => el.toDataURL());
+  await chooseStudy(page, 1);
+  const selected = "#study-list button:nth-child(2)[aria-current=true]";
+  assert.ok(await page.$(selected + " .retrieval-spinner"));
+  assert.match(
+    await page.$eval("#controls", (el) => el.textContent!),
+    /Soft union/,
+  );
+  assert.match(
+    await page.$eval(".clinical-report", (el) => el.textContent!),
+    /ARTMR02/,
+  );
+  await Bun.sleep(320);
+  assert.ok(
+    await page.evaluate(() => {
+      const opacity = (selector: string) =>
+        +getComputedStyle(document.querySelector(selector)!).opacity;
+      return (
+        [...document.querySelectorAll(".study-tick")].every(
+          (el) => !el.textContent?.includes("✓"),
+        ) &&
+        opacity(".retrieval-bar") > 0.8 &&
+        opacity(".progress-card") > 0.8 &&
+        opacity("#image") < 0.35 &&
+        document
+          .querySelector(".progress-card")
+          ?.textContent?.includes("Soft union") &&
+        document
+          .querySelector("#steps li.fetching")
+          ?.textContent?.includes("Retrieve") &&
+        document.querySelector("#status")?.textContent?.includes("Soft union")
+      );
+    }),
+  );
+  await chooseStudy(page, 2);
+  await rendered(page);
+  assert.match(
+    await page.$eval("#controls", (el) => el.textContent!),
+    /Counterpoint/,
+  );
+  await Bun.sleep(1250);
+  assert.ok(cancelled, "Superseded WADO request aborted");
+  assert.equal(await page.$("#error:not([hidden])"), null);
+  assert.equal((await page.$$("#frame option")).length, 3);
+  assert.equal(requests, 3);
+  await stableRetrieval(page, () => chooseStudy(page, 0), true);
+  assert.equal(await page.$eval("canvas#image", (el) => el.toDataURL()), first);
+  assert.equal(requests, 3);
+  const livePreview = async () => {
+    await ready(page, ".progress-pill .progress-action");
+    await page.waitForFunction(() => {
+      const canvas = document.querySelector<HTMLCanvasElement>("#image")!;
+      const pill = document.querySelector(".progress-pill")!;
+      if (
+        getComputedStyle(canvas).opacity !== "1" ||
+        +getComputedStyle(pill).opacity < 0.8
+      )
+        return false;
+      const pixels = canvas
+        .getContext("2d")!
+        .getImageData(0, 0, canvas.width, canvas.height).data;
+      return pixels.some((v, i) => i % 4 === 0 && v !== pixels[0]);
+    });
+    assert.equal((await page.$$("#frame option")).length, 1);
+    assert.equal(
+      await page.$eval(".progress-pill button", (el) => el.textContent),
+      "Cancel",
+    );
+  };
+  await chooseStudy(page, 1);
+  await livePreview();
+  await chooseStudy(page, 0);
+  await rendered(page);
+  assert.equal(await page.$eval("canvas#image", (el) => el.toDataURL()), first);
+  assert.equal(requests, 5);
+  await chooseStudy(page, 1);
+  await livePreview();
+  assert.equal(
+    await page.$eval(
+      "#whole-study",
+      (el) => !el.classList.contains("primary") && el.textContent,
+    ),
+    "Retrieve all 2 series",
+  );
+  const preview = await page.$eval("canvas#image", (el) => el.toDataURL());
+  await page.click(".progress-pill button");
+  await ready(page, "#load-series");
+  assert.match(
+    await page.$eval("#status", (el) => el.textContent!),
+    /Cancelled.*1 of 64/,
+  );
+  assert.equal(
+    await page.$eval("canvas#image", (el) => el.toDataURL()),
+    preview,
+  );
+  assert.equal(requests, 7);
+  await page.click("#load-series");
+  await livePreview();
+  await rendered(page);
+  assert.equal(requests, 8);
+  assert.equal((await page.$$("#frame option")).length, 64);
+  assert.equal(await page.$eval("select#frame", (el) => el.value), "31");
+  assert.equal(
+    await page.$eval("canvas#image", (el) => el.toDataURL()),
+    preview,
+  );
+  assert.equal(await page.$("#error:not([hidden])"), null);
+  // While whole-study retrieval is in flight, #whole-study must be hidden.
+  await page.click("#whole-study");
+  await Bun.sleep(360);
+  assert.equal(await page.$("#whole-study"), null);
+  assert.match(
+    await page.$eval(".progress-pill", (el) =>
+      Number(getComputedStyle(el).opacity) > 0.8 ? el.textContent! : "",
+    ),
+    /^Retrieving whole study…/,
+  );
+  await page.click(".progress-pill button");
+  await ready(page, "#whole-study");
+  assert.equal(requests, 9);
+  // A series change keeps the current study bright while the next stack streams.
+  await page.select("#series-switcher", "1");
+  await Bun.sleep(360);
+  assert.equal(
+    await page.$eval("select#series-switcher", (el) => el.value),
+    "1",
+  );
+  assert.equal(
+    await page.$eval("#image", (el) => getComputedStyle(el).opacity),
+    "1",
+  );
+  assert.match(
+    await page.$eval(".progress-pill", (el) =>
+      Number(getComputedStyle(el).opacity) > 0.8 ? el.textContent! : "",
+    ),
+    /^Retrieving Soft union \/ T2…/,
+  );
+  await rendered(page);
+  assert.equal(requests, 11);
+  // Both series are now cached individually, so #whole-study stays hidden.
+  assert.equal(await page.$("#whole-study"), null);
+  // Braided light is still uncached. Stop before any image, then opt out
+  // of the full stack while the retried instance is in flight.
+  await page.setViewport({ width: 375, height: 812 });
+  await chooseStudy(page, 3);
+  await ready(page, ".progress-card .progress-action");
+  await Bun.sleep(320);
+  await page.click(".progress-card button");
+  await ready(page, "#load-series");
+  assert.equal(
+    await page.$eval("#status", (el) => el.textContent),
+    "Retrieval cancelled.",
+  );
+  assert.ok(await page.$("#image[hidden]"));
+  await page.click("#load-series");
+  await ready(page, ".progress-card button:nth-child(2)");
+  await Bun.sleep(320);
+  await page.click(".progress-card button:nth-child(2)");
+  await rendered(page);
+  assert.equal(requests, 13);
+  assert.equal((await page.$$("#frame option")).length, 1);
+  assert.ok(await page.$("#load-series"));
+  assert.equal(await page.$("#error:not([hidden])"), null);
+  await page.setViewport({ width: 1280, height: 860 });
+  page.off("request", intercept);
+  page.off("requestfailed", failed);
+  await page.setRequestInterception(false);
+}
+async function stableRetrieval(
+  page: Page,
+  action: () => Promise<unknown>,
+  cached = false,
+) {
   const finish = await page.evaluateHandle(() => {
     const img = document.querySelector<HTMLCanvasElement>("#image")!;
     const browse = document.querySelector<HTMLElement>("#browse")!;
@@ -286,7 +507,10 @@ async function stableRetrieval(page: Page, action: () => Promise<unknown>) {
         busy = true;
         for (const selector of [".loading-image", "#search"]) {
           const style = getComputedStyle(document.querySelector(selector)!);
-          if (style.transitionDelay !== "0.15s")
+          if (
+            style.transitionDelay !==
+            (selector === ".loading-image" ? "0.12s" : "0.15s")
+          )
             errors.add(selector + " lacks a delayed busy cue");
         }
       }
@@ -326,7 +550,7 @@ async function stableRetrieval(page: Page, action: () => Promise<unknown>) {
   await action();
   await rendered(page);
   assert.deepEqual(await finish.evaluate((done) => done()), {
-    busy: true,
+    busy: !cached,
     errors: [],
   });
   await finish.dispose();
@@ -354,6 +578,75 @@ async function checkWheel(page: Page, selector: string) {
     );
     assert.equal(await page.evaluate(() => scrollY), y);
   }
+}
+
+async function checkWindowLevel(page: Page) {
+  const read = () => page.$eval(".window-bar output", (el) => el.textContent);
+  const image = () => page.$eval("canvas#image", (el) => el.toDataURL());
+  const original = await image();
+  const initial = await read();
+  assert.equal(initial, "W 1500 · L -420");
+  assert.deepEqual(
+    await page.$$eval(".window-bar button", (buttons) =>
+      buttons.map((b) => b.textContent),
+    ),
+    ["Default", "Lung", "Soft tissue", "Bone"],
+  );
+  const calls = (await page.$$(".call")).length;
+  const observer = await page.evaluateHandle(() => {
+    let changes = 0;
+    const observer = new MutationObserver(() => changes++);
+    observer.observe(document.querySelector(".loading-image")!, {
+      attributes: true,
+    });
+    observer.observe(document.querySelector("#image")!, {
+      attributes: true,
+      attributeFilter: ["hidden"],
+    });
+    return () => {
+      observer.disconnect();
+      return changes;
+    };
+  });
+  const images = new Set([original]);
+  for (const [index, expected] of [
+    initial,
+    "W 1500 · L -600",
+    "W 400 · L 40",
+    "W 2000 · L 300",
+  ].entries()) {
+    const selector = `.window-bar button:nth-child(${index + 1})`;
+    if (index) await page.click(selector);
+    assert.ok(await page.$(selector + '[aria-pressed="true"]'));
+    assert.equal(await read(), expected);
+    images.add(await image());
+  }
+  assert.equal(images.size, 4);
+  await page.click(".window-bar button");
+  assert.ok((await image()) === original);
+  const box = (await (await page.$("#image"))!.boundingBox())!;
+  const x = Math.floor(box.x + box.width / 2),
+    y = Math.floor(box.y + box.height / 2);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 80, y - 40, { steps: 8 });
+  await page.mouse.up();
+  const custom = await read();
+  assert.equal(custom, "W 1980 · L -660");
+  assert.ok((await image()) !== original);
+  assert.equal(await page.$('.window-bar [aria-pressed="true"]'), null);
+  await page.click('[aria-label="Next image"]');
+  assert.equal(await read(), custom);
+  await page.mouse.click(x, y, { count: 2 });
+  assert.ok(
+    await page.$('.window-bar button:first-child[aria-pressed="true"]'),
+  );
+  await page.click('[aria-label="Previous image"]');
+  assert.equal(await read(), initial);
+  assert.ok((await image()) === original);
+  assert.equal(await observer.evaluate((stop) => stop()), 0);
+  await observer.dispose();
+  assert.equal((await page.$$(".call")).length, calls);
 }
 
 async function smoke(page: Page, origin: string, id: string, mode: string) {
@@ -385,6 +678,16 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
     await page.$eval("select#mode", (el) => el.value),
     guardian ? "patient" : mode,
   );
+  if (id === "independent" && mode === "patient") {
+    await page.click("#additional summary");
+    await page.waitForSelector(".scope-list");
+    await page.focus(".scope-list");
+    await page.keyboard.down("Control");
+    await page.keyboard.press("End");
+    await page.keyboard.up("Control");
+    await page.keyboard.type(" patient/Patient.rs");
+    await page.click("#additional summary");
+  }
   if (phone) await page.select("[data-appearance]", "dark");
   await page.click("#connect");
   if (mode !== "backend") {
@@ -413,6 +716,26 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
     "viewer horizontal overflow",
   );
 
+  if (id === "demo" && mode === "backend") {
+    for (const [width, height] of [
+      [1440, 900],
+      [1280, 800],
+    ]) {
+      await page.setViewport({ width, height });
+      assert.ok(
+        await page.evaluate(
+          () =>
+            document.body.scrollWidth <= innerWidth &&
+            document.querySelector(".window-bar")!.getBoundingClientRect()
+              .bottom +
+              scrollY <=
+              innerHeight,
+        ),
+        "Desktop window controls fit at " + width,
+      );
+    }
+    await checkWindowLevel(page);
+  }
   if (id === "demo")
     assert.equal(await page.$("#connection details.sharing"), null);
   if (process.env.SNAPSHOTS && id === "demo")
@@ -447,26 +770,23 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
     await page.click("#tab-tags");
     await stableRetrieval(page, () => page.select("#series-switcher", "1"));
     assert.equal((await page.$$("#frame option")).length, 1);
+    assert.equal(await page.$(".window-bar"), null);
     await checkWheel(page, '[aria-label="Frame within instance"]');
-    await stableRetrieval(page, () => page.click("#whole-study"));
     assert.equal(await page.$("#whole-study"), null);
     const requests = (await page.$$(".call")).length;
-    for (const [index, middle] of [
-      ["1", "3"],
-      ["0", "1"],
-    ]) {
-      await page.select("#series-switcher", index);
-      assert.equal(await page.$eval("select#frame", (e) => e.value), middle);
-    }
-    assert.equal((await page.$$(".call")).length, requests);
-    assert.equal((await page.$$("#frame option")).length, 4);
-    assert.equal((await page.$$("#series-switcher option")).length, 2);
-    const values = await page.$$eval("#frame option", (els) =>
-      els.map((e) => e.textContent),
+    await page.select("#series-switcher", "0");
+    assert.equal((await page.$$("#frame option")).length, 3);
+    assert.match(
+      await page.$eval("#frame option", (e) => e.textContent!),
+      /Projection · 1/,
     );
-    assert.match(values[0]!, /Projection · 1/);
-    assert.match(values[3]!, /Color sequence · 1/);
-    await page.select("#frame", "3");
+    await page.select("#series-switcher", "1");
+    assert.match(
+      await page.$eval("#frame option", (e) => e.textContent!),
+      /Color sequence · 1/,
+    );
+    assert.equal((await page.$$(".call")).length, requests);
+    assert.equal((await page.$$("#series-switcher option")).length, 2);
     await rendered(page);
     const slider = await page.waitForSelector(
       '[aria-label="Frame within instance"]',
@@ -497,7 +817,7 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
     await rendered(page);
     // The two modality badges and longer title wrap differently on a phone.
     await page.setViewport({ width: 375, height: 812 });
-    await stableRetrieval(page, () => chooseStudy(page, 0));
+    await stableRetrieval(page, () => chooseStudy(page, 0), true);
     await page.setViewport({ width: 1280, height: 860 });
   }
   if (id === "art" && mode === "patient") {
@@ -537,6 +857,9 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
     await page.keyboard.press("Escape");
     await page.waitForSelector("#study:focus");
     await page.setViewport({ width: 1280, height: 860 });
+    await checkSlowSwitch(page);
+    await page.click("#search");
+    await rendered(page);
     for (const [index, count] of [
       [0, 96],
       [1, 64],
@@ -591,7 +914,12 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
         "Mobile viewer fits above fold",
       );
     }
+    await page.click(".window-bar button:nth-child(2)");
     await checkWheel(page, "#frame");
+    assert.equal(
+      await page.$eval(".window-bar output", (el) => el.textContent),
+      "W 1500 · L -600",
+    );
     await page.click("#whole-study");
     await rendered(page);
     await page.click(".call:last-child summary");
@@ -608,12 +936,24 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
       await page.evaluate(() => document.body.scrollWidth <= innerWidth),
     );
     await page.click(".call:last-child summary");
+    await page.select("#series-switcher", "1");
+    assert.ok(
+      await page.$('.window-bar button:first-child[aria-pressed="true"]'),
+    );
     for (const [index, count] of [
-      [1, 42],
-      [2, 1],
+      [1, 1],
+      [2, 42],
       [3, 1],
+      [4, 1],
       [0, 42],
     ] as const) {
+      if (index === 0) {
+        const calls = (await page.$$(".call")).length;
+        await stableRetrieval(page, () => chooseStudy(page, index), true);
+        assert.equal((await page.$$(".call")).length, calls);
+        assert.equal((await page.$$("#frame option")).length, count);
+        continue;
+      }
       const done = page.waitForResponse(
         (r) => r.url().includes("/studies/") && r.ok(),
       );
@@ -621,7 +961,7 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
       await done;
       await rendered(page);
       if (count === 42) {
-        assert.equal((await page.$$("#frame option")).length, index ? 21 : 31);
+        assert.equal((await page.$$("#frame option")).length, 21);
         await page.click("#whole-study");
       }
       await page.waitForFunction(
@@ -694,7 +1034,13 @@ async function smoke(page: Page, origin: string, id: string, mode: string) {
     assert.equal(await page.$eval("input#client", (el) => el.value), "viewer");
     await page.click("#cancel-edit");
   }
-  if (!hosted) await checkReport(page, guardian ? 1 : id === "varied" ? 5 : 4);
+  if (!hosted) {
+    await checkReport(
+      page,
+      guardian ? 1 : id === "art" ? 4 : 5,
+      mode === "patient" ? id : "",
+    );
+  }
   assert.deepEqual(errors, []);
   console.log(id, mode, "studies=" + studies.length, "image rendered");
 }
@@ -911,7 +1257,7 @@ try {
               await page.click('button[data-patient="sam-example"]');
             }
             await rendered(page);
-            if (!run) await checkReport(page, 4);
+            if (!run) await checkReport(page, 5);
             if (mode === "backend" && run === 1) {
               const consolePage = await browser.newPage();
               await consolePage.setViewport({ width: 360, height: 820 });

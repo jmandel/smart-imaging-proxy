@@ -402,21 +402,21 @@ test("signed study context survives equivalent refresh but fails closed on conte
 test("each released study has its own signed endpoint and matching DICOM instances", async () => {
   const cfg: Config = { ...c, topology: "unified" };
   const studies = summary(false, cfg.topology);
-  expect(studies.map((s) => s.instances)).toEqual([42, 42, 1, 1]);
+  expect(studies.map((s) => s.instances)).toEqual([42, 1, 42, 1, 1]);
   const call = (path: string, g = app) => get(path, g, "*/*", cfg);
   const entries = (await (await call(search)).json()).entry;
-  expect(entries).toHaveLength(8);
+  expect(entries).toHaveLength(10);
   expect(JSON.stringify(entries)).not.toContain(deniedUid);
-  expect((await (await call(search, service)).json()).total).toBe(4);
+  expect((await (await call(search, service)).json()).total).toBe(5);
   const guardian = { ...app, fhirUser: "RelatedPerson/sam-guardian" };
   expect((await (await call(search, guardian)).json()).total).toBe(1);
   for (const [index, s] of studies.entries()) {
     const study = entries[2 * index].resource;
     const endpoint = entries[2 * index + 1];
     expect(study.endpoint[0].reference).toBe(endpoint.fullUrl);
-    expect(study.modality[0].code).toBe(["CT", "MR", "CR", "CR"][index]);
+    expect(study.modality[0].code).toBe(["CT", "CR", "MR", "CR", "CR"][index]);
     expect(study.identifier[0].value).toBe("urn:oid:" + s.uid);
-    if (index === 1)
+    if (index === 2)
       expect(study.series.map((item: any) => item.numberOfInstances)).toEqual([
         21, 21,
       ]);

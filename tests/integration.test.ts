@@ -203,7 +203,7 @@ test("independent authorization and imaging servers exchange introspection crede
   const path = await retrieve(
     await json(search(imagingBase, patient, token)),
     token,
-    4,
+    5,
   );
   expect(path).toStartWith(b.base + "/wado/");
   expect(
@@ -251,7 +251,7 @@ test("diagnostics are isolated by sandbox and client and omit credentials, patie
       ),
     ),
     a.token,
-    4,
+    5,
   );
   expect((await send(endpoint, undefined, a.token)).status).toBe(401);
   expect(
@@ -313,7 +313,7 @@ test("independent EHR hosts the clinical patient and advertises the reference is
     const patient = clinicalBase + "/Patient/sam-example";
     const bundle = await json(search(target.url, patient, token));
     expect(bundle.entry[0].resource.subject.reference).toBe(patient);
-    await retrieve(bundle, token, 4);
+    await retrieve(bundle, token, 5);
     expect(
       (await search(target.url, base + "/fhir/Patient/sam-example", token))
         .status,
@@ -363,7 +363,7 @@ test("account-specific URLs lead to empty, allowed and denied results for all pr
     const { search, emptySearch } = await json(send(base + "/info"));
     const { token } = await login(base);
     expect((await json(send(search, undefined, token))).total).toBe(
-      id === "mixed" ? 2 : 4,
+      id === "mixed" ? 3 : 5,
     );
     expect((await send(emptySearch, undefined, token)).status).toBe(403);
     const other = await login(base, "robin-example");
@@ -409,7 +409,7 @@ test("reports in a complete sandbox reference all and only the caller's released
   const origin = local();
   const { base } = await create(origin, { mode: "complete" });
   for (const [account, total] of [
-    ["sam-example", 4],
+    ["sam-example", 5],
     ["sam-guardian", 1],
   ] as const) {
     const { token } = await login(
@@ -456,8 +456,12 @@ test("reports in a complete sandbox reference all and only the caller's released
           token,
         ),
       );
-      expect(match.total).toBe(1);
-      expect(match.entry[0].resource.id).toBe(item.resource.id);
+      expect(match.total).toBe(
+        accession.value === "SYNSAM2024" && total > 1 ? 2 : 1,
+      );
+      expect(
+        match.entry.some((e: any) => e.resource.id === item.resource.id),
+      ).toBe(true);
       expect(await json(send(item.fullUrl, undefined, token))).toEqual(
         item.resource,
       );
@@ -593,7 +597,7 @@ test("external patient setup defaults to one record and can opt in and out of an
   const one = await login(base, "case-1", clinicalBase);
   expect(
     (await json(send((await info()).search, undefined, one.token))).total,
-  ).toBe(4);
+  ).toBe(5);
   await json(send(api, { empty: "case-2" }, key, "PUT"));
   expect(await guide()).toContain("case-2");
   const two = await login(base, "case-2", clinicalBase);
@@ -730,12 +734,12 @@ test("one demo registration can select different synthetic patients over JSON", 
     send(info.clinicalBase + "/Patient/art-example", undefined, art),
   );
   expect(record.name[0].given).toEqual(["Art"]);
-  for (const [url, token, other] of [
-    [info.artSearch, art, sam],
-    [info.search, sam, art],
-  ]) {
+  for (const [url, token, other, expectedTotal] of [
+    [info.artSearch, art, sam, 4],
+    [info.search, sam, art, 5],
+  ] as const) {
     const bundle = await json(send(url, undefined, token));
-    const path = await retrieve(bundle, token, 4);
+    const path = await retrieve(bundle, token, expectedTotal);
     expect((await send(url, undefined, other)).status).toBe(403);
     expect((await send(path, undefined, other)).status).toBe(403);
     const report = (

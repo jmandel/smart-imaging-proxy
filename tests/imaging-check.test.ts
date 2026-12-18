@@ -47,7 +47,7 @@ test("served client is the readable walkthrough and runs independently", async (
         expect(await run("demo", mode)).toMatchObject({
           ok: true,
           mode,
-          studies: 4,
+          studies: 5,
           study: { instances: 42 },
           series: { instances: 31 },
           instance: { instances: 1 },

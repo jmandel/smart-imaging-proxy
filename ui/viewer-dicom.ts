@@ -67,7 +67,74 @@ export function multipart(
   return result;
 }
 // Small preview decoder for the sample files: unsigned monochrome or RGB in Explicit VR Little Endian or RLE Lossless.
-export function decode(part: Part, frame = 0) {
+export type WindowLevel = { center: number; width: number };
+export type DecodedInfo = {
+  pixels: ImageData;
+  defaultWindow?: WindowLevel;
+  modality?: string;
+  isMonochrome: boolean;
+  slope: number;
+  intercept: number;
+};
+type CachedFrame = Omit<DecodedInfo, "pixels"> &
+  (
+    | {
+        isMonochrome: true;
+        raw: Uint16Array;
+        x: number;
+        y: number;
+        defaultWindow: WindowLevel;
+      }
+    | { isMonochrome: false; pixels: ImageData }
+  );
+const cache = new WeakMap<Part, Map<number, CachedFrame>>();
+
+export function decode(part: Part, frame = 0, windowLevel?: WindowLevel) {
+  return decodeWithInfo(part, frame, windowLevel)?.pixels;
+}
+
+export function decodeWithInfo(
+  part: Part,
+  frame = 0,
+  windowLevel?: WindowLevel,
+): DecodedInfo | undefined {
+  let frames = cache.get(part);
+  let cached = frames?.get(frame);
+  if (!cached) {
+    cached = readFrame(part, frame);
+    if (!cached) return;
+    if (!frames) {
+      frames = new Map();
+      cache.set(part, frames);
+    }
+    frames.set(frame, cached);
+  }
+  if (!cached.isMonochrome) return cached;
+  const { raw, x, y, defaultWindow, modality, slope, intercept } = cached;
+  const { center, width: w } = windowLevel ?? defaultWindow;
+  const width = Math.max(1, w);
+  const low = (center - width / 2 - intercept) / slope;
+  const high = low + Math.max(1, width - 1) / slope;
+  const scale = 255 / (high - low || 1);
+  const pixels = new ImageData(x, y);
+  // Pack opaque grayscale RGBA in one write per pixel.
+  const out = new Uint32Array(pixels.data.buffer);
+  for (let j = 0; j < raw.length; j++) {
+    const gray = Math.min(255, Math.max(0, (raw[j] - low) * scale + 0.5)) | 0;
+    out[j] = 0xff000000 | (gray * 0x010101);
+  }
+  return {
+    pixels,
+    defaultWindow,
+    modality,
+    isMonochrome: true,
+    slope,
+    intercept,
+  };
+}
+
+function readFrame(part: Part, frame: number): CachedFrame | undefined {
+  let modality = part.header?.modality;
   let b = part.bytes;
   if (decoder.decode(b.subarray(128, 132)) !== "DICM") return;
   let dv = new DataView(b.buffer, b.byteOffset, b.length);
@@ -126,6 +193,7 @@ export function decode(part: Part, frame = 0) {
       if (tag === 0x00280002) samples = u16(i);
       if (tag === 0x00280103) signed = u16(i);
     }
+    if (tag === 0x00080060) modality = text() || modality;
     if (tag === 0x00280008) frames = Number(text());
     if (tag === 0x00280004) photo = text();
     if (tag === 0x00281050) center = parseFloat(text());
@@ -173,7 +241,7 @@ export function decode(part: Part, frame = 0) {
           pixels.data[4 * j + 2] = b[i + 3 * j + 2];
           pixels.data[4 * j + 3] = 255;
         }
-        return pixels;
+        return { pixels, modality, isMonochrome: false, slope, intercept };
       }
       if (
         !x ||
@@ -186,24 +254,34 @@ export function decode(part: Part, frame = 0) {
         length < x * y * 2
       )
         return;
-      const pixels = new ImageData(x, y);
-      let low = 65535,
-        high = 0;
-      if (Number.isFinite(center) && width > 1 && slope > 0) {
-        low = (center - width / 2 - intercept) / slope;
-        high = low + (width - 1) / slope;
-      } else
-        for (let j = 0; j < x * y; j++) {
-          const v = u16(i + 2 * j);
-          low = Math.min(low, v);
-          high = Math.max(high, v);
+      const raw = new Uint16Array(x * y);
+      const useHeader = Number.isFinite(center) && width >= 1 && slope > 0;
+      let min = 65535,
+        max = 0;
+      for (let j = 0; j < raw.length; j++) {
+        raw[j] = u16(i + 2 * j);
+        if (!useHeader) {
+          min = Math.min(min, raw[j]);
+          max = Math.max(max, raw[j]);
         }
-      for (let j = 0; j < x * y; j++) {
-        const value = ((u16(i + 2 * j) - low) * 255) / (high - low || 1);
-        pixels.data.fill(value, j * 4, j * 4 + 3);
-        pixels.data[j * 4 + 3] = 255;
       }
-      return pixels;
+      if (!(slope > 0)) slope = 1;
+      const defaultWindow = useHeader
+        ? { center, width }
+        : {
+            center: Math.round(((min + max) / 2) * slope + intercept),
+            width: Math.max(1, Math.round((max - min) * slope)),
+          };
+      return {
+        raw,
+        x,
+        y,
+        defaultWindow,
+        modality,
+        isMonochrome: true,
+        slope,
+        intercept,
+      };
     }
     i += length;
   }

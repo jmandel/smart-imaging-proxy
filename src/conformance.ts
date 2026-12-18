@@ -79,6 +79,12 @@ export const groups: Record<string, Entry[]> = {
       patient,
     ],
     [
+      "Imaging discovery",
+      "Fetches .well-known/smart-configuration from each separate imaging FHIR base and checks that smart-imaging-access, patient_reference_base and associated_endpoints agree with clinical discovery.",
+      discovery,
+      patient,
+    ],
+    [
       "Endpoint selection",
       "A manually supplied imaging address bypasses discovery. Success there leaves automatic routing unverified.",
       discoverApp,
@@ -167,6 +173,12 @@ export const groups: Record<string, Entry[]> = {
       permissions,
     ],
     [
+      "Authorization details",
+      "Checks per-endpoint smart_on_fhir authorization_details entries (locations, fhirVersions, scope and patient binding matching patient_reference_base) without conflicting duplicates.",
+      guide("app-token-handling", "App token handling"),
+      patient,
+    ],
+    [
       "Patient and imaging permissions",
       "Checks that the grant and patient context together give the client a usable imaging search.",
       permissions,
@@ -249,6 +261,22 @@ export const groups: Record<string, Entry[]> = {
       "Study UID search",
       "Combines the patient reference with a known Study Instance UID. Checks the first page for the selected study and unrelated matches.",
       search,
+      patient,
+    ],
+    [
+      "Accession number search",
+      "Searches ImagingStudy with the patient reference and a typed accession number (system|value or value) and verifies every returned study matches the patient and accession (supporting 1:N shared accessions).",
+      search,
+      field("identifier"),
+    ],
+    [
+      "Independent Patient read",
+      "On an imaging FHIR server with its own Patient namespace, reads the local Patient resource when Patient scope is granted and compares MRN, birthDate and gender against the clinical Patient.",
+      patient,
+    ],
+    [
+      "Independent Patient identifier search",
+      "On an imaging FHIR server with its own Patient namespace, searches Patient?identifier=system|mrn when Patient search scope is granted and checks that the local Patient resolves cleanly.",
       patient,
     ],
     [

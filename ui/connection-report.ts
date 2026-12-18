@@ -521,11 +521,15 @@ export function connectionReport(): Snapshot {
   const plan = plannedChecks();
   for (const [i, p] of plan.entries()) {
     const f = s.spot[i];
-    const area = p.variant
-      ? "Transfer syntax negotiation"
-      : p.fhir || p.title === "Updated since" || p.title === "Study UID search"
-        ? "FHIR"
-        : "DICOMweb";
+    const area =
+      p.area ??
+      (p.variant
+        ? "Transfer syntax negotiation"
+        : p.fhir ||
+            p.title === "Updated since" ||
+            p.title === "Study UID search"
+          ? "FHIR"
+          : "DICOMweb");
     const skip =
       !!f?.notApplicable || (f?.source === "Skipped" && !f.review) || !!p.skip;
     const detail =

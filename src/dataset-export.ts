@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import { deflateRawSync } from "node:zlib";
-import { exportCatalog, studyIdentifiers, type FixtureStudy } from "./imaging";
+import {
+  exportCatalog,
+  orderId,
+  studyIdentifiers,
+  type FixtureStudy,
+} from "./imaging";
 import {
   ACCESSION_LOCAL_NAMESPACE,
   ACCESSION_SYSTEM,
@@ -139,6 +144,56 @@ function jsonBytes(value: unknown): Uint8Array<ArrayBuffer> {
   ) as Uint8Array<ArrayBuffer>;
 }
 
+function serviceRequestResources(studies: FixtureStudy[], patientId: string) {
+  const byAccession = new Map<string, FixtureStudy[]>();
+  for (const study of studies) {
+    const group = byAccession.get(study.accession) ?? [];
+    group.push(study);
+    byAccession.set(study.accession, group);
+  }
+  return [...byAccession.entries()].map(([accessionCode, group]) => {
+    const [, accession] = studyIdentifiers(
+      "",
+      group[0].uid,
+      accessionCode,
+      ACCESSION_SYSTEM,
+    );
+    const earliest = Math.min(...group.map((item) => Date.parse(item.started)));
+    const authoredOn = new Date(earliest - 30 * 60000).toISOString();
+    const reasons = [
+      ...new Set(group.map((item) => item.report?.reason).filter(Boolean)),
+    ];
+    const titles = group.map((item) =>
+      item.description.replace(/^SYNTHETIC:\s*/i, ""),
+    );
+    return {
+      resourceType: "ServiceRequest",
+      id: orderId(accessionCode),
+      status: "completed",
+      intent: "order",
+      category: [
+        {
+          coding: [
+            {
+              system: "http://snomed.info/sct",
+              code: "363679005",
+              display: "Imaging",
+            },
+          ],
+        },
+      ],
+      identifier: [accession],
+      subject: { reference: "Patient/" + patientId },
+      code: { text: titles.join(" + ") },
+      reasonCode: reasons.length
+        ? reasons.map((text) => ({ text }))
+        : undefined,
+      authoredOn,
+      performer: [{ display: group[0].site }],
+    };
+  });
+}
+
 function diagnosticReportResource(
   study: FixtureStudy,
   patientId: string,
@@ -166,6 +221,12 @@ function diagnosticReportResource(
     id: reportId,
     status: "final",
     subject: { reference: "Patient/" + patientId },
+    basedOn: [
+      {
+        reference: "ServiceRequest/" + orderId(study.accession),
+        identifier: accession,
+      },
+    ],
     identifier: [accession],
     category: [
       {
@@ -220,13 +281,18 @@ function placeholderEndpointResource() {
   };
 }
 
-function imagingStudyResource(study: FixtureStudy, subjectReference: string) {
+function imagingStudyResource(
+  study: FixtureStudy,
+  subjectReference: string,
+  independent = false,
+) {
   const identifier = studyIdentifiers(
     "",
     study.uid,
     study.accession,
     ACCESSION_SYSTEM,
   );
+  const accessionId = identifier[1];
   return {
     resourceType: "ImagingStudy",
     id: study.id,
@@ -234,6 +300,19 @@ function imagingStudyResource(study: FixtureStudy, subjectReference: string) {
     status: "available",
     identifier,
     subject: { reference: subjectReference },
+    basedOn: accessionId
+      ? [
+          independent
+            ? {
+                identifier: accessionId,
+                display: "Order " + study.accession,
+              }
+            : {
+                reference: "ServiceRequest/" + orderId(study.accession),
+                identifier: accessionId,
+              },
+        ]
+      : undefined,
     description: study.description,
     ...(study.context ?? {}),
     started: study.started,
@@ -385,7 +464,7 @@ function buildReadme(manifest: DatasetPackage["manifest"]) {
     "",
     "## What is inside",
     "",
-    `- \`dicom/sam-example/\`: ${releasedSam.length} released clinical studies for Sam Example (${releasedInstances} standard Explicit VR Little Endian Part 10 \`.dcm\` files covering chest CT, brain MRI, and two chest X-rays).`,
+    `- \`dicom/sam-example/\`: ${releasedSam.length} released clinical studies for Sam Example (${releasedInstances} standard Explicit VR Little Endian Part 10 \`.dcm\` files covering chest CT, same-day PA chest scout sharing accession \`SYNSAM2024\`, brain MRI, and two chest X-rays).`,
     `- \`dicom/sam-example-withheld/\`: ${withheldSam.length} withheld 2021 chest X-ray study (${withheldInstances} \`.dcm\` files). Load this into your archive if you want to test study-level access control: it must not appear in \`ImagingStudy\` search results and direct WADO-RS requests for its UID must be refused.`,
     ...(manifest.includeArt
       ? [
@@ -394,9 +473,9 @@ function buildReadme(manifest: DatasetPackage["manifest"]) {
       : [
           "- Art Example (`AEXAMPLE01`, 551 geometric/RGB/multiframe slices) is omitted from this default download to keep the archive small for quick PACS imports. To generate a package that includes Art Example, run `bun run export-dataset -- --include-art` from `jmandel/smart-imaging-proxy`.",
         ]),
-    "- `fhir/clinical-bundle.json`: FHIR R4 transaction Bundle with `Patient` (`sam-example`, `robin-example`), `RelatedPerson` (`sam-guardian`), and `DiagnosticReport` resources for Sam's 4 released studies.",
-    "- `fhir/imaging-bundle-anchored.json`: FHIR R4 transaction Bundle with Sam's 4 `ImagingStudy` resources referencing `Patient/sam-example` and a placeholder `Endpoint`.",
-    "- `fhir/imaging-bundle-independent.json`: FHIR R4 transaction Bundle for an imaging server with its own local patient namespace: `Patient/ris-987` (same MRN `SEXAMPLE01`, DOB, and sex as `sam-example`), `Patient/ris-empty` (same MRN `REXAMPLE01` as `robin-example`), and the 4 `ImagingStudy` resources referencing `Patient/ris-987`.",
+    `- \`fhir/clinical-bundle.json\`: FHIR R4 transaction Bundle with \`Patient\` (\`sam-example\`, \`robin-example\`), \`RelatedPerson\` (\`sam-guardian\`), \`ServiceRequest\` imaging orders (including \`order-synsam2024\` shared by two studies), and \`DiagnosticReport\` resources for Sam's ${releasedSam.length} released studies.`,
+    `- \`fhir/imaging-bundle-anchored.json\`: FHIR R4 transaction Bundle with Sam's ${releasedSam.length} \`ImagingStudy\` resources referencing \`Patient/sam-example\`, \`ServiceRequest/order-*\`, and a placeholder \`Endpoint\`.`,
+    `- \`fhir/imaging-bundle-independent.json\`: FHIR R4 transaction Bundle for an imaging server with its own local patient namespace: \`Patient/ris-987\` (same MRN \`SEXAMPLE01\`, DOB, and sex as \`sam-example\`), \`Patient/ris-empty\` (same MRN \`REXAMPLE01\` as \`robin-example\`), and the ${releasedSam.length} \`ImagingStudy\` resources referencing \`Patient/ris-987\`.`,
     "- `manifest.json`: Machine-readable inventory of every patient, study, series, instance, UID, file path, and SHA-256 checksum.",
     "",
     "## Patients and assigning authorities",
@@ -469,17 +548,19 @@ function buildReadme(manifest: DatasetPackage["manifest"]) {
     'curl -fsS -X POST -H "Content-Type: application/fhir+json" --data-binary @fhir/imaging-bundle-independent.json http://ris.example.org/fhir',
     "```",
     "",
+    "Note on `ImagingStudy.subject.reference`: on an independent imaging server (such as `fhir/imaging-bundle-independent.json`), both relative (`Patient/ris-987`) and absolute (`https://.../Patient/ris-987`) subject references are valid FHIR R4 because the `Patient` belongs to that imaging FHIR base. Clients should normalize relative references against the imaging FHIR base URL when matching the authorized patient; externally anchored imaging servers must use the absolute clinical `Patient` URL.",
+    "",
     "Note on `Endpoint/wado-rs-placeholder`: static bundles include a placeholder `Endpoint` (`" +
       PLACEHOLDER_WADO_ADDRESS +
       "`) so FHIR referential integrity checks succeed on import. When serving SMART Imaging Access `ImagingStudy` searches, replace or mint per-request `dicom-wado-rs` `Endpoint` resources pointing to your server's WADO-RS base URL.",
     "",
     "## Verification checks after loading",
     "",
-    `1. Searching \`ImagingStudy\` for Sam returns ${releasedSam.length} studies (${releasedInstances} instances total) and omits withheld accession \`SYNSAM2021\` (\`${withheldSam[0]?.studyInstanceUid}\`).`,
+    `1. Searching \`ImagingStudy\` for Sam returns ${releasedSam.length} studies (${releasedInstances} instances total) and omits withheld accession \`SYNSAM2021\` (\`${withheldSam[0]?.studyInstanceUid}\`). Searching \`ImagingStudy?patient=...&identifier=${ACCESSION_SYSTEM}|SYNSAM2024\` returns 2 studies (chest CT + same-day PA chest scout) sharing accession \`SYNSAM2024\`.`,
     "2. Searching `Patient?identifier=" +
       MRN_SYSTEM +
       "|SEXAMPLE01` returns Sam (`Patient/sam-example` on the clinical server, `Patient/ris-987` on an independent imaging server) with `birthDate: 1985-01-01` and `gender: other`, matching DICOM tags `(0010,0020)`, `(0010,0021)`, `(0010,0030)`, and `(0010,0040)`.",
-    "3. Searching `DiagnosticReport?patient=sam-example` returns 4 reports whose `identifier` (accession) and `imagingStudy.identifier` (Study Instance UID) match the 4 `ImagingStudy` resources and DICOM headers.",
+    `3. Searching \`DiagnosticReport?patient=sam-example\` returns ${releasedSam.length} reports and \`ServiceRequest?patient=sam-example\` returns 4 orders (one per distinct accession, with \`ServiceRequest/order-synsam2024\` backing both \`SYNSAM2024\` studies) whose accession and Study Instance UID identifiers match the \`ImagingStudy\` resources and DICOM headers.`,
     "4. Searching `ImagingStudy` for Robin (`robin-example` / `ris-empty`) returns HTTP 200 with `total: 0`.",
     "5. If implementing proxy/guardian access (`RelatedPerson/sam-guardian`), only `SYNSAM2024` (chest CT, 42 instances) is visible.",
   ];
@@ -625,11 +706,18 @@ export function buildDatasetPackage(options?: {
       )
     : [];
 
+  const samOrders = serviceRequestResources(catalog.samReleased, "sam-example");
+  const artOrders = includeArt
+    ? serviceRequestResources(catalog.artReleased, "art-example")
+    : [];
+
   const clinicalBundle = transactionBundle([
     patientResource("sam-example", "sam"),
     patientResource("robin-example", "robin"),
     ...(includeArt ? [patientResource("art-example", "art")] : []),
     guardianResource,
+    ...samOrders,
+    ...artOrders,
     ...samReports,
     ...artReports,
   ]);
@@ -638,11 +726,11 @@ export function buildDatasetPackage(options?: {
   const imagingAnchoredBundle = transactionBundle([
     endpoint,
     ...catalog.samReleased.map((study) =>
-      imagingStudyResource(study, "Patient/sam-example"),
+      imagingStudyResource(study, "Patient/sam-example", false),
     ),
     ...(includeArt
       ? catalog.artReleased.map((study) =>
-          imagingStudyResource(study, "Patient/art-example"),
+          imagingStudyResource(study, "Patient/art-example", false),
         )
       : []),
   ]);
@@ -652,7 +740,7 @@ export function buildDatasetPackage(options?: {
     patientResource("ris-empty", "robin"),
     endpoint,
     ...catalog.samReleased.map((study) =>
-      imagingStudyResource(study, "Patient/ris-987"),
+      imagingStudyResource(study, "Patient/ris-987", true),
     ),
   ]);
 
@@ -701,7 +789,7 @@ export function buildDatasetPackage(options?: {
         birthDate: PATIENT_PROFILES.sam.birthDate,
         gender: PATIENT_PROFILES.sam.gender,
         dicomSex: PATIENT_PROFILES.sam.dicomSex,
-        role: "Primary clinical patient (4 released studies + 1 withheld 2021 study)",
+        role: "Primary clinical patient (5 released studies incl. 2-study shared accession SYNSAM2024 + 1 withheld 2021 study)",
       },
       {
         clinicalId: "robin-example",
@@ -845,7 +933,7 @@ function datasetHtml(
 </div>
 <p class="dataset-meta">Version <code>${esc(pkg.version)}</code> · SHA-256 <code>${esc(zipSha256)}</code> · For JSON metadata send <code>Accept: application/json</code> to <code>${esc(origin)}/dataset</code>.</p>
 <div class="dataset-stats">
-  <div class="dataset-stat"><strong>${released.length} studies · ${releasedInstances} .dcm</strong><span>Released Sam Example (CT, MR, 2×CR)</span></div>
+  <div class="dataset-stat"><strong>${released.length} studies · ${releasedInstances} .dcm</strong><span>Released Sam Example (CT, MR, 3×CR; shared SYNSAM2024)</span></div>
   <div class="dataset-stat"><strong>${withheld.length} study · ${withheldInstances} .dcm</strong><span>Withheld 2021 CXR (access-control test)</span></div>
   <div class="dataset-stat"><strong>3 FHIR R4 Bundles</strong><span>Clinical, Anchored, Independent (ris-987)</span></div>
   <div class="dataset-stat"><strong>100% DICOM ↔ FHIR</strong><span>Matched MRN, DOB, sex, issuers &amp; UIDs</span></div>

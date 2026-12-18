@@ -1,3 +1,7 @@
+import {
+  progressText,
+  type Retrieval as RetrievalState,
+} from "./retrieval-progress";
 import { Copy, Exchange, StudyDetails, ClinicalReport } from "./study-details";
 import { StudyLabel, StudyPicker } from "./study-picker";
 import { Featured, IdentityTools, Share, Submission } from "./sharing";
@@ -23,6 +27,7 @@ import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import {
   useViewer,
   runChecks,
+  hasCachedSeries,
   set,
   recalled,
   demo,
@@ -40,11 +45,14 @@ import {
   connect,
   search,
   retrieve,
+  cancelRetrieval,
+  retrievePreviewOnly,
   previewStudy,
   loadSeries,
   get,
   select,
   display,
+  setWindowLevel,
   labels,
 } from "./viewer-store";
 
@@ -930,6 +938,11 @@ function Calls() {
     </section>
   );
 }
+function retrievalStatus(r: RetrievalState) {
+  return ["Retrieving " + r.label + "…", progressText(r)]
+    .filter(Boolean)
+    .join(" ");
+}
 function Progress() {
   const viewer = useViewer();
   const { steps, status } = viewer.displayedWorkflow ?? viewer;
@@ -962,7 +975,12 @@ function Progress() {
         {labels.map((name, i) => (
           <li
             key={name}
-            className={steps[i] ? (steps[i].active ? "active" : "done") : ""}
+            className={[
+              steps[i] ? (steps[i].active ? "active" : "done") : "",
+              i === 4 && viewer.retrieval.active ? "fetching" : "",
+            ]
+              .join(" ")
+              .trim()}
           >
             <div>
               {name}
@@ -992,7 +1010,7 @@ function Progress() {
       </ol>
       <div className="session" id="session-actions">
         <p id="status" role="status">
-          {status}
+          {viewer.retrieval.active ? retrievalStatus(viewer.retrieval) : status}
         </p>
         {calls.length > 0 && (
           <a className="inspector-link" href="#requests">
@@ -1074,25 +1092,58 @@ function Progress() {
   );
 }
 function Workspace() {
-  const { studies, study, busy, partial, parts, frame, loadedSeries } =
-    useViewer();
+  const {
+    studies,
+    study,
+    series,
+    busy,
+    checking,
+    retrieval,
+    loadedStudy,
+    pixels,
+    partial,
+    parts,
+    frame,
+    loadedSeries,
+    previewOnly,
+    cancelled,
+  } = useViewer();
   const selected = studies[+study];
   const options = selected?.resource.series || [];
-  const active = options.findIndex(
-    (g) =>
-      loadedSeries.includes(g.uid) && g.uid === parts[frame]?.header?.series,
-  );
+  const blocked = busy && !retrieval.active && !checking;
+  const same = loadedStudy === study;
+  const active =
+    retrieval.active && series !== ""
+      ? +series
+      : !same
+        ? -1
+        : options.findIndex(
+            (g) =>
+              (previewOnly || loadedSeries.includes(g.uid)) &&
+              g.uid === parts[frame]?.header?.series,
+          );
   const multiple = options.length > 1;
-  const complete = options.every((g) => loadedSeries.includes(g.uid));
+  const retrievingCurrent = retrieval.active && retrieval.targetStudy === study;
+  const retrievingWholeStudy = retrievingCurrent && retrieval.kind === "study";
+  const complete =
+    same &&
+    options.length > 0 &&
+    options.every(
+      (g) => loadedSeries.includes(g.uid) || hasCachedSeries(study, g.uid),
+    );
   if (!selected) return null;
+  const resume = !retrieval.active && (cancelled || (same && previewOnly));
+  const resumeIndex = series !== "" ? +series : Math.max(0, active);
   return (
     <div className="board">
       <StudyPicker
         studies={studies}
         index={Number(study)}
-        busy={busy}
+        busy={blocked}
+        loading={retrieval.active}
+        ready={same && !!pixels}
         onSelect={(i) => {
-          task(() => previewStudy(String(i)));
+          void previewStudy(String(i));
         }}
       />
 
@@ -1106,61 +1157,91 @@ function Workspace() {
                 images are blocked and excluded from retrieval checks.
               </p>
             )}
-            {partial && <p role="alert">{partial}</p>}
+            {same && partial && <p role="alert">{partial}</p>}
             {selected.retrievable && options.length === 1 && (
               <div className="single-series">
                 {options[0].description?.replace(/^SYNTHETIC: /i, "") ||
                   "Series 1"}
               </div>
             )}
-            {selected.retrievable && multiple && (
+            {selected.retrievable && (multiple || resume) && (
               <div className="load-images">
-                <select
-                  id="series-switcher"
-                  aria-label="Series to display"
-                  disabled={busy}
-                  value={active}
-                  onChange={(e) => {
-                    const i = +e.target.value;
-                    task(() => loadSeries(i));
-                  }}
-                >
-                  {active < 0 && (
-                    <option value={-1} disabled>
-                      Choose series
-                    </option>
-                  )}
-                  {options.map((g, i) => (
-                    <option
-                      key={g.uid}
-                      value={i}
-                      disabled={
-                        !g.uid ||
-                        !(
-                          selected.endpoint(g) ||
-                          selected.endpoint(selected.resource)
-                        )
+                {multiple && (
+                  <select
+                    id="series-switcher"
+                    aria-label="Series to display"
+                    disabled={blocked}
+                    value={active}
+                    onChange={(e) => {
+                      const i = +e.target.value;
+                      void loadSeries(i);
+                    }}
+                  >
+                    {active < 0 && (
+                      <option value={-1} disabled>
+                        Choose series
+                      </option>
+                    )}
+                    {options.map((g, i) => (
+                      <option
+                        key={g.uid}
+                        value={i}
+                        disabled={
+                          !g.uid ||
+                          !(
+                            selected.endpoint(g) ||
+                            selected.endpoint(selected.resource)
+                          )
+                        }
+                      >
+                        {g.description?.replace(/^SYNTHETIC: /i, "") ||
+                          "Series " + (i + 1)}
+                        {(g.numberOfInstances ?? g.instance?.length) != null &&
+                          " (" +
+                            (g.numberOfInstances ?? g.instance?.length) +
+                            ")"}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {resume && (
+                  <>
+                    <button
+                      type="button"
+                      id="load-series"
+                      disabled={blocked}
+                      onClick={() =>
+                        void retrieve({
+                          study,
+                          series: multiple ? String(resumeIndex) : "",
+                          instance: "",
+                        })
                       }
                     >
-                      {g.description?.replace(/^SYNTHETIC: /i, "") ||
-                        "Series " + (i + 1)}
-                      {(g.numberOfInstances ?? g.instance?.length) != null &&
-                        " (" +
-                          (g.numberOfInstances ?? g.instance?.length) +
-                          ")"}
-                    </option>
-                  ))}
-                </select>
-                {!complete && (
+                      Load series
+                    </button>
+                    {!same &&
+                      (options[resumeIndex]?.instance?.length ?? 0) > 1 && (
+                        <button
+                          type="button"
+                          disabled={blocked}
+                          onClick={() => void retrievePreviewOnly()}
+                        >
+                          1 instance
+                        </button>
+                      )}
+                  </>
+                )}
+                {multiple && !complete && !retrievingWholeStudy && (
                   <button
                     id="whole-study"
-                    className="primary"
-                    disabled={busy}
+                    className={retrievingCurrent ? undefined : "primary"}
+                    disabled={blocked}
                     onClick={() =>
-                      task(() => retrieve({ study, series: "", instance: "" }))
+                      void retrieve({ study, series: "", instance: "" })
                     }
                   >
-                    Retrieve whole study
+                    Retrieve all {options.length} series
                   </button>
                 )}
               </div>
@@ -1251,7 +1332,7 @@ function Retrieval() {
           id="retrieve"
           className="primary"
           disabled={busy}
-          onClick={() => task(retrieve)}
+          onClick={() => void retrieve()}
         >
           Retrieve
         </button>
@@ -1259,9 +1340,47 @@ function Retrieval() {
     </div>
   );
 }
+const ctWindows = [
+  { label: "Default", value: undefined },
+  { label: "Lung", value: { width: 1500, center: -600 } },
+  { label: "Soft tissue", value: { width: 400, center: 40 } },
+  { label: "Bone", value: { width: 2000, center: 300 } },
+];
+
 function Images({ hasSwitcher }: { hasSwitcher: boolean }) {
-  const { parts, frame, pixels, message, busy, checking, frameIndex } =
-    useViewer();
+  const {
+    parts,
+    frame,
+    pixels,
+    message,
+    busy,
+    retrieval,
+    loadedStudy,
+    study,
+    frameIndex,
+    windowInfo,
+    windowLevel,
+  } = useViewer();
+  const current =
+    windowInfo?.isMonochrome &&
+    windowInfo.defaultWindow &&
+    (windowLevel ?? windowInfo.defaultWindow);
+  const presets = windowInfo?.modality === "CT" ? ctWindows : [];
+  const active = presets.find(
+    ({ value }) =>
+      value?.width === windowLevel?.width &&
+      value?.center === windowLevel?.center,
+  );
+  const drag = useRef<{
+    id: number;
+    x: number;
+    y: number;
+    width: number;
+    center: number;
+  } | null>(null);
+  function endDrag(e: React.PointerEvent<HTMLCanvasElement>) {
+    if (drag.current?.id === e.pointerId) drag.current = null;
+  }
   const seriesChoices = new Map<string, number>();
   if (!hasSwitcher)
     parts.forEach((p, i) => {
@@ -1275,7 +1394,8 @@ function Images({ hasSwitcher }: { hasSwitcher: boolean }) {
   const syntax = part?.type.match(/transfer-syntax\s*=\s*"?([\d.]+)/i)?.[1];
   const screen = useRef<HTMLDivElement>(null);
   const wheel = useRef({ delta: 0, time: 0 });
-  const loading = busy && !checking && !!pixels;
+  const loading = retrieval.active;
+  const stale = loading && loadedStudy !== study;
   const scrollable = (h?.frames ?? 0) > 1 || parts.length > 1;
   useEffect(() => {
     const viewport = screen.current!;
@@ -1318,26 +1438,131 @@ function Images({ hasSwitcher }: { hasSwitcher: boolean }) {
   }, [part]);
   return (
     <>
-      <div className="screen" ref={screen}>
-        <span
-          className="loading-image"
+      <div
+        className={"screen" + (stale ? " stale" : "")}
+        ref={screen}
+        aria-busy={loading}
+      >
+        <div className="retrieval-bar" aria-hidden="true">
+          <span
+            className={retrieval.totalBytes ? undefined : "indeterminate"}
+            style={
+              retrieval.totalBytes
+                ? {
+                    width:
+                      Math.min(
+                        100,
+                        (100 * retrieval.loadedBytes) / retrieval.totalBytes,
+                      ) + "%",
+                  }
+                : undefined
+            }
+          />
+        </div>
+        <div
+          className={
+            "loading-image " + (stale ? "progress-card" : "progress-pill")
+          }
           aria-hidden={!loading}
-          aria-live="polite"
         >
-          Loading…
-        </span>
+          <span className="retrieval-spinner" />
+          <strong>Retrieving {retrieval.label}…</strong>
+          <span className="progress-bytes">{progressText(retrieval)}</span>
+          {loading && (
+            <div
+              className="progress-actions"
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                className="progress-action"
+                onClick={cancelRetrieval}
+              >
+                Cancel
+              </button>
+              {stale && retrieval.stage && retrieval.stage !== "only" && (
+                <button
+                  type="button"
+                  className="progress-action"
+                  onClick={() => void retrievePreviewOnly()}
+                >
+                  1 instance only
+                </button>
+              )}
+            </div>
+          )}
+        </div>
         <canvas
           id="image"
           ref={canvas}
+          inert={stale}
+          className={current ? "windowable" : undefined}
+          onPointerDown={(e) => {
+            if (
+              !current ||
+              e.button !== 0 ||
+              (e.pointerType !== "mouse" && e.pointerType !== "pen")
+            )
+              return;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            drag.current = {
+              id: e.pointerId,
+              x: e.clientX,
+              y: e.clientY,
+              ...current,
+            };
+          }}
+          onPointerMove={(e) => {
+            const start = drag.current;
+            if (!current || !start || start.id !== e.pointerId) return;
+            const sensitivity = Math.max(1, start.width / 250);
+            setWindowLevel({
+              width: Math.max(
+                1,
+                Math.round(start.width + (e.clientX - start.x) * sensitivity),
+              ),
+              center: Math.round(
+                start.center + (e.clientY - start.y) * sensitivity,
+              ),
+            });
+          }}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          onLostPointerCapture={endDrag}
+          onDoubleClick={() => current && setWindowLevel(undefined)}
           width={pixels?.width ?? 0}
           height={pixels?.height ?? 0}
           hidden={!pixels}
         />
-        <span id="message" hidden={!!pixels}>
+        <span id="message" hidden={!!pixels || loading}>
           {message}
         </span>
       </div>
-      <div id="browse" hidden={!part}>
+      <div id="browse" hidden={!part} inert={stale}>
+        {current && (
+          <div
+            className="window-bar"
+            role="group"
+            aria-label="Window and level"
+          >
+            {presets.map((preset) => (
+              <button
+                key={preset.label}
+                aria-pressed={active === preset}
+                onClick={() => setWindowLevel(preset.value)}
+              >
+                {preset.label}
+              </button>
+            ))}
+            <output>
+              W {Math.round(current.width)} · L {Math.round(current.center)}
+            </output>
+            {windowLevel && !active && (
+              <button onClick={() => setWindowLevel(undefined)}>Reset</button>
+            )}
+            <span>Drag to window · Double-click to reset</span>
+          </div>
+        )}
         {/* Inert locks native sliders without flashing the disabled track color. */}
         {parts.length > 1 && (
           <input
@@ -1571,7 +1796,7 @@ function SandboxReport({ open }: { open: boolean }) {
   );
 }
 function MobileSession() {
-  const { status, error, displayedWorkflow } = useViewer();
+  const { status, error, displayedWorkflow, retrieval } = useViewer();
   const [open, toggle] = useState(false);
   return (
     <div className="mobile-session">
@@ -1580,7 +1805,11 @@ function MobileSession() {
           <ConnectionName />
         </b>
         <span>
-          {error ? "Needs attention" : (displayedWorkflow?.status ?? status)}
+          {error
+            ? "Needs attention"
+            : retrieval.active
+              ? retrievalStatus(retrieval)
+              : (displayedWorkflow?.status ?? status)}
         </span>
       </div>
       <button

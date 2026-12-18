@@ -1,3 +1,10 @@
+import {
+  previewIndex,
+  cancellationStatus,
+  cacheableStack,
+  ByteCache,
+  type Retrieval,
+} from "./retrieval-progress";
 import type { StudyMetadata } from "./study-label";
 import {
   resolveEndpoint,
@@ -12,6 +19,7 @@ import {
   digest,
   planChecks,
   compareInventory,
+  type CheckContext,
   type Evidence,
   type CheckFinding,
 } from "./retrieval-checks";
@@ -41,7 +49,13 @@ import {
   type Target,
 } from "./viewer-patient";
 import { create } from "zustand";
-import { multipart, decode, type Part } from "./viewer-dicom";
+import {
+  multipart,
+  decodeWithInfo,
+  type DecodedInfo,
+  type WindowLevel,
+  type Part,
+} from "./viewer-dicom";
 type Coding = { code?: string; display?: string; system?: string };
 type Concept = { text?: string; coding?: Coding[] };
 type Reference = { reference?: string; display?: string };
@@ -230,6 +244,16 @@ const initial = {
   reportMismatches: 0,
   partial: "",
   frameIndex: 0,
+  previewOnly: false,
+  cancelled: false,
+  loadedStudy: "",
+  retrieval: {
+    active: false,
+    kind: "study",
+    label: "",
+    targetStudy: "",
+    loadedBytes: 0,
+  } as Retrieval,
   loadedSeries: [] as string[],
   reportStatus: "",
   debugLink: "",
@@ -268,6 +292,10 @@ const initial = {
   encoding: "",
   studies: [] as ReturnType<typeof imagingStudy>[],
   parts: [] as Part[],
+  windowLevel: undefined as WindowLevel | undefined,
+  windowInfo: undefined as
+    | Pick<DecodedInfo, "defaultWindow" | "modality" | "isMonochrome">
+    | undefined,
   pixels: undefined as ImageData | undefined,
   message: "No study loaded",
   ...(profile
@@ -287,7 +315,10 @@ const initial = {
 export const useViewer = create<typeof initial>(() => initial);
 export const { getState: get, setState: set } = useViewer;
 let searches: ReturnType<typeof authorizedSearches> = [];
-let credentials: Credentials, token: string | undefined;
+let credentials: Credentials,
+  token: string | undefined,
+  clinicalDiscovery: CheckContext["clinicalDiscovery"],
+  clinicalPatient: CheckContext["clinicalPatient"];
 function progress(n: number, detail: string, active = false) {
   set((state) => ({
     steps: [...state.steps.slice(0, n), { detail, active }],
@@ -315,7 +346,7 @@ export async function task(fn: Action) {
     });
   } finally {
     // location.assign returns before the browser leaves this page.
-    if (!get().authorizing) set({ busy: false });
+    if (!get().authorizing) set({ busy: get().retrieval.active });
   }
 }
 function url(value: string) {
@@ -391,6 +422,7 @@ export function clinicalBase(value: string) {
   return base.href.replace(/\/+$/, "");
 }
 
+const traces = new WeakMap<Response, string>();
 async function capture(
   u: string,
   options: RequestInit,
@@ -409,27 +441,30 @@ async function capture(
       credentials: "omit",
       cache: "no-store",
       referrerPolicy: "no-referrer",
-      signal: AbortSignal.timeout(60000),
+      signal: options.signal
+        ? AbortSignal.any([options.signal, AbortSignal.timeout(60000)])
+        : AbortSignal.timeout(60000),
     });
   } finally {
+    options.signal?.throwIfAborted();
+    if (response) traces.set(response, traceId);
     const ms = Math.round(performance.now() - started);
-    // Keep a failed preview as evidence too. A later successful read
-    // replaces it after the multipart inventory has been checked.
+    const preview = await inspectResponse(response);
+    options.signal?.throwIfAborted();
     if (
       operation === "DICOM retrieval" &&
       response &&
+      !response.ok &&
       response.status !== 406
     ) {
       evidence.set(u, {
         requestId: traceId,
         status: response.status,
         review: true,
-        detail: response.ok
-          ? "The preview could not read a complete multipart response."
-          : "The preview request failed. Inspect the server response in API requests.",
+        detail:
+          "The preview request failed. Inspect the server response in API requests.",
       });
     }
-    const preview = await inspectResponse(response);
     logCall({
       traceId,
       at,
@@ -494,6 +529,7 @@ async function request(
   ) {
     set({ status: "Retrying in " + delay + " seconds." });
     await new Promise((resolve) => setTimeout(resolve, Number(delay) * 1000));
+    options.signal?.throwIfAborted();
     return request(u, options, retryCount + 1);
   }
   const reason =
@@ -581,6 +617,7 @@ export async function checkSetup() {
   });
 }
 async function discover() {
+  resetRetrieval();
   evidence.clear();
   token = undefined;
   set({
@@ -649,6 +686,8 @@ async function discover() {
   const config = await (
     await request(iss + "/.well-known/smart-configuration")
   ).json();
+  clinicalDiscovery = config;
+  clinicalPatient = undefined;
   credentials.discoveryRows = discoveryChecks(config, backend, signed, alg);
   set({ discoveryRows: credentials.discoveryRows });
   for (const field of backend
@@ -735,6 +774,7 @@ export async function registerOnly() {
   });
 }
 export function switchServer() {
+  resetRetrieval();
   evidence.clear();
   token = undefined;
   searches = [];
@@ -872,7 +912,14 @@ async function exchange(params: Record<string, string>) {
     body: new URLSearchParams(params),
   });
   const grant = await tokenResponse.json();
-  set({ grantRows: grantChecks(grant, tokenResponse) });
+  set({
+    grantRows: grantChecks(
+      grant,
+      tokenResponse,
+      credentials.targets,
+      credentials.backend,
+    ),
+  });
   if (!grant.access_token)
     fail("The token response did not include an access token.");
   searches = authorizedSearches(
@@ -949,6 +996,42 @@ async function exchange(params: Record<string, string>) {
         ? "Confidential app"
         : "Public app",
   });
+  if (
+    !credentials.backend &&
+    grant.patient &&
+    (grant.scope ?? credentials.scope)
+      .split(" ")
+      .some((s: string) =>
+        ["patient/Patient.r", "patient/Patient.rs", "patient/*.rs"].includes(s),
+      )
+  ) {
+    try {
+      const clinical = credentials.iss.replace(/\/+$/, "");
+      const res: Response = await request(
+        clinical + "/Patient/" + encodeURIComponent(grant.patient),
+        { headers: authorize() },
+      );
+      const patient = await res.json();
+      if (patient?.resourceType === "Patient") {
+        const mrnId = (
+          Array.isArray(patient.identifier) ? patient.identifier : []
+        ).find(
+          (i: any) =>
+            typeof i?.value === "string" &&
+            i.value &&
+            i.type?.coding?.some((c: any) => c?.code === "MR"),
+        );
+        clinicalPatient = {
+          mrnSystem: mrnId?.system,
+          mrn: mrnId?.value,
+          birthDate: patient.birthDate,
+          gender: patient.gender,
+        };
+      }
+    } catch {
+      clinicalPatient = undefined;
+    }
+  }
   if (
     !credentials.backend &&
     grant.patient &&
@@ -1073,6 +1156,7 @@ function imagingStudy(
   };
 }
 export async function search() {
+  resetRetrieval();
   evidence.clear();
   clearImages();
   set({
@@ -1254,15 +1338,7 @@ export async function previewStudy(study = get().study) {
 }
 
 export async function loadSeries(index: number) {
-  const { studies, study, parts, loadedSeries } = get();
-  const uid = studies[+study].resource.series?.[index]?.uid;
-  if (!uid) return;
-  if (loadedSeries.includes(uid)) {
-    const start = parts.findIndex((p) => p.header?.series === uid);
-    const end = parts.findLastIndex((p) => p.header?.series === uid);
-    display(Math.floor((start + end) / 2));
-    return;
-  }
+  const { study } = get();
   await retrieve({ study, series: String(index), instance: "" });
 }
 
@@ -1315,13 +1391,17 @@ function targets() {
         }
       }
       const root = endpoint(resource);
+      const acsn = resource.identifier?.find?.(
+        (id) => id?.value && id.type?.coding?.some?.((c) => c?.code === "ACSN"),
+      );
       return {
         imaging,
         patient,
         uid,
         lastUpdated: resource.meta?.lastUpdated,
         root: address(root),
-        accession: studyLabel(resource, 0).accession,
+        accession: acsn?.value ?? studyLabel(resource, 0).accession,
+        accessionSystem: acsn?.system,
         started: resource.started,
         groups: (resource.series ?? []).map((group) => ({
           ...group,
@@ -1330,19 +1410,35 @@ function targets() {
       };
     });
 }
+function checkContext(): CheckContext | undefined {
+  if (!credentials?.iss) return;
+  const endpoints = get().grantContext;
+  if (!endpoints.length) return;
+  return {
+    iss: credentials.iss,
+    clinicalDiscovery,
+    endpoints,
+    clinicalPatient,
+  };
+}
 export function plannedChecks() {
-  return planChecks(targets(), evidence).map((c) => ({
-    title: c.title,
-    recommended: c.recommended,
-    skip: c.skip,
-    fhir: c.accept === "application/fhir+json",
-    pagination: !!c.paging,
-    variant: c.variant,
-    prior: c.address
-      ? evidence.get(c.variant ? evidenceKey(c.address, c.accept!) : c.address)
-      : undefined,
-    sample: c.sample,
-  }));
+  return planChecks(targets(), evidence, undefined, checkContext()).map(
+    (c) => ({
+      title: c.title,
+      area: c.area,
+      recommended: c.recommended,
+      skip: c.skip,
+      fhir: c.accept === "application/fhir+json",
+      pagination: !!c.paging,
+      variant: c.variant,
+      prior: c.address
+        ? evidence.get(
+            c.variant ? evidenceKey(c.address, c.accept!) : c.address,
+          )
+        : undefined,
+      sample: c.sample,
+    }),
+  );
 }
 export function fileChecks() {
   return [...new Set(evidence.values())].flatMap((x) =>
@@ -1351,24 +1447,36 @@ export function fileChecks() {
 }
 export async function runChecks() {
   if (get().busy || get().planned) return;
-  const plan = planChecks(targets(), evidence);
+  const plan = planChecks(targets(), evidence, undefined, checkContext());
   set({ busy: true, planned: plan.length, spot: [], checking: "Planning" });
   try {
     await runRetrievalChecks(
       plan,
       evidence,
       async (address, accept, title) => {
-        const target = trusted(address, "your access token");
+        const isDiscovery = address.endsWith(
+          "/.well-known/smart-configuration",
+        );
+        const target = isDiscovery
+          ? url(address).href
+          : trusted(address, "your access token");
         const operation =
-          (accept === "application/fhir+json" ? "FHIR · " : "WADO-RS · ") +
-          title;
+          (isDiscovery
+            ? "Discovery · "
+            : accept === "application/fhir+json"
+              ? "FHIR · "
+              : "WADO-RS · ") + title;
         const response = await capture(
           target,
-          { headers: { ...authorize(), Accept: accept } },
+          {
+            headers: isDiscovery
+              ? { Accept: accept }
+              : { ...authorize(), Accept: accept },
+          },
           operation,
           0,
         );
-        return { response, traceId: get().calls.at(-1)!.traceId };
+        return { response, traceId: traces.get(response)! };
       },
       (spot, checking) => set({ spot, checking }),
     );
@@ -1386,7 +1494,7 @@ export async function runChecks() {
       ],
     }));
   } finally {
-    set({ busy: false, checking: "" });
+    set({ busy: get().retrieval.active, checking: "" });
   }
 }
 
@@ -1400,6 +1508,7 @@ async function rememberRetrieval(
   objects: Part[],
   index: number,
   { study, series, instance }: RetrievalTarget,
+  signal: AbortSignal,
 ) {
   const { studies } = get();
   const { resource, endpoint, uid } = studies[+study];
@@ -1422,7 +1531,7 @@ async function rememberRetrieval(
       ]
     : groups;
   const status = response.status,
-    requestId = get().calls.at(-1)?.traceId;
+    requestId = traces.get(response);
   try {
     const result: Evidence = {
       accepted: accept,
@@ -1453,9 +1562,11 @@ async function rememberRetrieval(
       (accept === variants.compressed || accept === variants.native)
     )
       result.digest = await digest(objects[0].bytes);
+    if (signal.aborted) return;
     evidence.set(address, result);
     if (instance !== "") evidence.set(evidenceKey(address, accept), result);
   } catch {
+    if (signal.aborted) return;
     evidence.set(address, {
       status,
       requestId,
@@ -1489,33 +1600,211 @@ function paths(target: RetrievalTarget) {
     .filter((s) => endpoint(s))
     .map((s) => studyPath(endpoint(s), uid, s));
 }
+type Stack = Pick<
+  typeof initial,
+  "parts" | "loadedSeries" | "partial" | "encoding"
+> & { detail: string };
+const cache = new ByteCache<Stack>();
+let generation = 0;
+let controller: AbortController | undefined;
+function resetRetrieval() {
+  generation++;
+  controller?.abort();
+  controller = undefined;
+  cache.clear();
+  set({ retrieval: initial.retrieval, displayedWorkflow: undefined });
+}
+
+function previewTarget({ study, series }: RetrievalTarget) {
+  const groups = get().studies[+study].resource.series ?? [];
+  const index = series !== "" ? +series : groups.length === 1 ? 0 : -1;
+  const group = groups[index];
+  const mid = previewIndex(group?.instance?.length ?? 0);
+  if (mid === undefined || !group.uid || !group.instance?.[mid]?.uid) return;
+  return { study, series: String(index), instance: String(mid) };
+}
+
+export function hasCachedSeries(studyIndex: string, seriesUid: string) {
+  const { studies, encoding } = get();
+  const selected = studies[+studyIndex];
+  if (!selected?.retrievable || !selected.uid) return false;
+  const whole = cache.get(
+    JSON.stringify([selected.imaging, selected.uid, "*", encoding]),
+  );
+  if (whole?.loadedSeries.includes(seriesUid)) return true;
+  return Boolean(
+    cache.get(
+      JSON.stringify([selected.imaging, selected.uid, seriesUid, encoding]),
+    ),
+  );
+}
+
+export function cancelRetrieval() {
+  const {
+    retrieval,
+    study,
+    loadedStudy,
+    parts,
+    studies,
+    previewOnly,
+    checking,
+    displayedWorkflow,
+    steps,
+  } = get();
+  if (!retrieval.active) return;
+  generation++;
+  controller?.abort();
+  controller = undefined;
+  const visible = loadedStudy === study && parts.length > 0;
+  const group = studies[+study].resource.series?.find(
+    (g) => g.uid === parts[0]?.header?.series,
+  );
+  if (!visible) clearImages();
+  set({
+    cancelled: true,
+    retrieval: initial.retrieval,
+    busy: !!checking,
+    error: "",
+    retry: null,
+    displayedWorkflow: undefined,
+    steps:
+      visible && displayedWorkflow
+        ? displayedWorkflow.steps
+        : steps.filter((step) => !step.active),
+    status: cancellationStatus(
+      visible,
+      previewOnly ? group?.instance?.length : undefined,
+    ),
+  });
+}
+
+export function retrievePreviewOnly() {
+  const { study, series, retrieval } = get();
+  // Keep the small request already underway and opt out of the full download.
+  if (retrieval.stage === "preview") {
+    set({ retrieval: { ...retrieval, stage: "only" } });
+    return;
+  }
+  return retrieve({ study, series, instance: "" }, true);
+}
+
 export async function retrieve(
   { study, series, instance }: RetrievalTarget = get(),
+  onlyPreview = false,
 ) {
   const target = { study, series, instance };
-  // Keep the completed workflow with its image while progress tracks the
-  // new request, including the exact step to report if it fails.
-  const { steps, status, pixels } = get();
-  if (
-    pixels &&
-    steps.length === labels.length &&
-    steps.every((step) => !step.active)
-  )
-    set({ displayedWorkflow: { steps, status } });
+  const preview = instance === "" ? previewTarget(target) : undefined;
+  if (onlyPreview && !preview) return;
+  const id = ++generation;
+  controller?.abort();
+  controller = new AbortController();
+  const { signal } = controller;
+  const { studies, encoding, steps, status, displayedWorkflow } = get();
+  const selected = studies[+study];
+  const group = series === "" ? undefined : selected.resource.series?.[+series];
+  const key = (uid: string) =>
+    JSON.stringify([selected.imaging, selected.uid, uid, encoding]);
+  const whole =
+    selected.retrievable && instance === "" ? cache.get(key("*")) : undefined;
+  const cached = onlyPreview
+    ? undefined
+    : whole && (!group || whole.loadedSeries.includes(group.uid))
+      ? whole
+      : selected.retrievable && group && instance === ""
+        ? cache.get(key(group.uid))
+        : undefined;
+  const title = studyLabel(selected.resource, +study).title;
+  const description =
+    group?.description?.replace(/^SYNTHETIC: /i, "") ||
+    "Series " + (+series + 1);
+  const label = group
+    ? description.startsWith(title + " / ")
+      ? description
+      : title + " / " + description
+    : study === get().loadedStudy
+      ? "whole study"
+      : title;
+  const retrieval: Retrieval = {
+    active: true,
+    kind: instance !== "" ? "custom" : group ? "series" : "study",
+    targetStudy: study,
+    stage: preview ? (onlyPreview ? "only" : "preview") : undefined,
+    label,
+    loadedBytes: 0,
+  };
   try {
-    await fetchImages(target);
-  } catch (error) {
-    if (study !== get().study) {
-      clearImages();
-      set(target);
+    set({
+      ...target,
+      cancelled: false,
+      error: "",
+      retry: null,
+      busy: !cached || !!get().checking,
+      retrieval: cached ? initial.retrieval : retrieval,
+      displayedWorkflow:
+        displayedWorkflow ??
+        (steps.length === labels.length && steps.every((step) => !step.active)
+          ? { steps, status }
+          : undefined),
+    });
+    if (cached) {
+      progress(3, "From memory");
+      openStack(target, cached, group?.uid);
+      return;
     }
-    throw error;
+    const cacheKey = key(group?.uid ?? "*");
+    const current = get();
+    const header = current.parts[0]?.header;
+    const previewGroup = preview && selected.resource.series?.[+preview.series];
+    const alreadyVisible =
+      preview &&
+      current.previewOnly &&
+      current.loadedStudy === study &&
+      header?.series === previewGroup?.uid &&
+      header?.sop === previewGroup?.instance?.[+preview.instance]?.uid;
+    if (preview && selected.retrievable && !alreadyVisible) {
+      try {
+        await fetchImages(preview, signal, cacheKey, target);
+      } catch (error) {
+        // Instance-level WADO may be unsupported. Only the full request is required.
+        if (signal.aborted) throw error;
+        onlyPreview = get().retrieval.stage === "only";
+        if (onlyPreview) throw error;
+      }
+      signal.throwIfAborted();
+      if (get().retrieval.stage === "only") return;
+    }
+    if (onlyPreview) return;
+    if (preview) set({ retrieval: { ...retrieval, stage: "full" } });
+    await fetchImages(target, signal, cacheKey);
+  } catch (error) {
+    if (id !== generation) return;
+    if (study !== get().loadedStudy) clearImages();
+    set({
+      error:
+        error instanceof Error && !(error instanceof TypeError)
+          ? error.message
+          : "Could not reach the service. Check the address and browser access settings.",
+      status: "Retrieval stopped",
+      retry: () => retrieve(target, onlyPreview),
+    });
   } finally {
-    set({ displayedWorkflow: undefined });
+    if (id === generation) {
+      controller = undefined;
+      set({
+        retrieval: initial.retrieval,
+        displayedWorkflow: undefined,
+        busy: !!get().checking,
+      });
+    }
   }
 }
 
-async function fetchImages(target: RetrievalTarget) {
+async function fetchImages(
+  target: RetrievalTarget,
+  signal: AbortSignal,
+  cacheKey: string,
+  previewFor?: RetrievalTarget,
+) {
   const selected = get().studies[+target.study];
   if (selected && !selected.retrievable) {
     clearImages();
@@ -1559,23 +1848,65 @@ async function fetchImages(target: RetrievalTarget) {
   )
     warnings.add("Some series have no retrieval endpoint.");
   let partial = false;
+  let downloaded = 0,
+    lastUpdate = -Infinity;
   for (const [index, u] of urls.entries()) {
     const response = await request(u, {
+      signal,
       headers: { ...authorize(), Accept: accept },
     });
     partial ||= response.status === 206;
-    const traceId = get().calls.at(-1)?.traceId;
-    const bytes = await readLimited(response, remaining);
-    if (!bytes)
-      fail(
-        "This download exceeded 128 MiB. Select a smaller series or an instance.",
-      );
-    remaining -= bytes.length;
-    const objects = multipart(
+    signal.throwIfAborted();
+    const traceId = traces.get(response);
+    const length = Number(response.headers.get("Content-Length"));
+    const totalBytes =
+      urls.length === 1 &&
+      length > 0 &&
+      !response.headers.has("Content-Encoding")
+        ? length
+        : undefined;
+    if (totalBytes) set({ retrieval: { ...get().retrieval, totalBytes } });
+    let bytes: Uint8Array<ArrayBuffer> | undefined;
+    let objects: Part[];
+    try {
+      bytes = await readLimited(response, remaining, (size) => {
+        signal.throwIfAborted();
+        const now = performance.now();
+        if (now - lastUpdate < 70 && size !== totalBytes) return;
+        lastUpdate = now;
+        set({
+          retrieval: { ...get().retrieval, loadedBytes: downloaded + size },
+        });
+      });
+      signal.throwIfAborted();
+      if (!bytes)
+        fail(
+          "This download exceeded 128 MiB. Select a smaller series or an instance.",
+        );
+      downloaded += bytes.length;
+      remaining -= bytes.length;
+      objects = multipart(bytes, response.headers.get("content-type") || "");
+    } catch (error) {
+      if (!signal.aborted)
+        evidence.set(u, {
+          requestId: traceId,
+          status: response.status,
+          review: true,
+          detail: "The preview could not read a complete multipart response.",
+        });
+      throw error;
+    }
+    await rememberRetrieval(
+      accept,
+      u,
+      response,
       bytes,
-      response.headers.get("content-type") || "",
+      objects,
+      index,
+      target,
+      signal,
     );
-    await rememberRetrieval(accept, u, response, bytes, objects, index, target);
+    signal.throwIfAborted();
     const inventory = evidence.get(u)?.metrics;
     if (
       inventory &&
@@ -1603,8 +1934,8 @@ async function fetchImages(target: RetrievalTarget) {
       ...(objects.length > 100 ? ["Showing the first 100 parts."] : []),
     ].join("\n");
     set((s) => ({
-      calls: s.calls.map((call, i) =>
-        i === s.calls.length - 1
+      calls: s.calls.map((call) =>
+        call.traceId === traceId
           ? { ...call, response: { ...call.response, body: info } }
           : call,
       ),
@@ -1612,6 +1943,7 @@ async function fetchImages(target: RetrievalTarget) {
     for (const part of objects) found.push({ ...part, traceId });
   }
   if (!found.length) fail("No DICOM objects returned.");
+  if (previewFor && found.length !== 1) fail("Expected one preview instance.");
   const parts = orderImages(
     found,
     selected.uid!,
@@ -1650,29 +1982,62 @@ async function fetchImages(target: RetrievalTarget) {
       );
     })
     .map((g) => g.uid);
-  const stack = {
-    ...target,
+  const stack: Stack = {
     parts,
     loadedSeries,
+    encoding: syntax,
     partial: [...warnings].join(" "),
-  };
-  progress(
-    4,
-    parts.length +
+    detail:
+      parts.length +
       " DICOM object" +
       (parts.length === 1 ? "" : "s") +
       (partial ? " · Partial response" : ""),
-  );
+  };
+  // Parts are subarrays retaining the full multipart buffers.
+  if (cacheableStack(instance, partial, warnings.size))
+    cache.put(cacheKey, stack, downloaded);
+  openStack(previewFor ?? target, stack, group?.uid, !!previewFor);
+}
 
-  const firstSeries = parts[0].header?.series;
-  const count = parts.filter((p) => p.header?.series === firstSeries).length;
-  const middle = Math.floor((count - 1) / 2);
-  const preview = decode(parts[middle]);
+function openStack(
+  target: RetrievalTarget,
+  result: Stack,
+  seriesUid?: string,
+  previewOnly = false,
+) {
+  const { detail, ...images } = result;
+  const stack = {
+    ...target,
+    ...images,
+    previewOnly,
+    loadedStudy: target.study,
+  };
+  const { parts } = stack;
+  progress(4, detail);
+  const uid = seriesUid ?? parts[0].header?.series;
+  const start = parts.findIndex((p) => p.header?.series === uid);
+  const end = parts.findLastIndex((p) => p.header?.series === uid);
+  const current = get();
+  const sop =
+    current.previewOnly && current.loadedStudy === target.study
+      ? current.parts[0]?.header?.sop
+      : undefined;
+  const match = sop
+    ? parts.findIndex(
+        (p) =>
+          p.header?.sop === sop &&
+          (!seriesUid || p.header.series === seriesUid),
+      )
+    : -1;
+  const middle =
+    match >= 0 ? match : Math.max(0, Math.floor((start + end) / 2));
+  const preview = decodeWithInfo(parts[middle], 0, activeWindow(parts[middle]));
+  if (previewOnly && !preview) fail("Instance preview unavailable.");
   if (preview) showImage(middle, 0, preview, stack);
   else {
     for (const [i, p] of parts.entries()) {
       if (i === middle) continue;
-      const alt = decode(p);
+      const alt = decodeWithInfo(p, 0, activeWindow(p));
       if (alt) {
         showImage(i, 0, alt, stack);
         return;
@@ -1681,17 +2046,42 @@ async function fetchImages(target: RetrievalTarget) {
     showImage(0, 0, undefined, stack);
   }
 }
+function activeWindow(part: Part) {
+  const { parts, frame, windowLevel } = get();
+  const current = parts[frame]?.header;
+  if (
+    current?.series &&
+    current.series === part.header?.series &&
+    current.study === part.header.study
+  )
+    return windowLevel;
+}
+
+export function setWindowLevel(next: WindowLevel | undefined) {
+  const { parts, frame, frameIndex, windowInfo } = get();
+  if (!windowInfo?.isMonochrome) return;
+  const info = decodeWithInfo(parts[frame], frameIndex, next);
+  if (info) set({ windowLevel: next, pixels: info.pixels });
+}
+
 export function display(frame: number, frameIndex = 0) {
-  showImage(frame, frameIndex, decode(get().parts[frame], frameIndex));
+  const part = get().parts[frame];
+  showImage(
+    frame,
+    frameIndex,
+    decodeWithInfo(part, frameIndex, activeWindow(part)),
+  );
 }
 
 function showImage(
   frame: number,
   frameIndex: number,
-  data: ImageData | undefined,
+  info: DecodedInfo | undefined,
   stack?: RetrievalTarget &
     Pick<typeof initial, "parts" | "loadedSeries" | "partial">,
 ) {
+  const data = info?.pixels;
+  const part = (stack?.parts ?? get().parts)[frame];
   progress(
     5,
     data ? data.width + " × " + data.height + " pixels" : "Preview unavailable",
@@ -1700,6 +2090,12 @@ function showImage(
   set({
     ...stack,
     frame,
+    windowLevel: activeWindow(part),
+    windowInfo: info && {
+      defaultWindow: info.defaultWindow,
+      modality: info.modality,
+      isMonochrome: info.isMonochrome,
+    },
     pixels: data,
     frameIndex,
     status: data ? "Image opened." : "File retrieved. Preview unavailable.",
@@ -1711,6 +2107,11 @@ function showImage(
 function clearImages() {
   set({
     parts: [],
+    previewOnly: false,
+    cancelled: false,
+    loadedStudy: "",
+    windowInfo: undefined,
+    windowLevel: undefined,
     pixels: undefined,
     frame: 0,
     frameIndex: 0,
